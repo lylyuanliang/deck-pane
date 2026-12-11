@@ -259,6 +259,32 @@ const samplePlugins: LoadedPlugin[] = [
     pluginDir: "D:\\Plugins\\extra",
     themes: [],
   },
+  {
+    manifest: {
+      apiVersion: "1.0",
+      id: "plugin.orb",
+      name: "环形悬浮球插件",
+      version: "1.0.0",
+      permissions: [],
+      contributes: {
+        orb: {
+          id: "deckpane.orb-radial",
+          name: "环形菜单悬浮球",
+          entry: "orb.html",
+          css: "orb.css",
+        },
+      },
+    },
+    pluginDir: "D:\\Plugins\\orb",
+    themes: [],
+    orb: {
+      id: "deckpane.orb-radial",
+      name: "环形菜单悬浮球",
+      html: '<div><button data-orb="drag"></button></div>',
+      css: "",
+      tokens: {},
+    },
+  },
 ];
 
 function setupDefaultMocks(
@@ -558,6 +584,21 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     });
   });
 
+  it("悬浮球样式列表包含内置兜底与已装插件皮肤，点击插件项写入 orbStyle", async () => {
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "主题与外观" }));
+
+    const pluginOption = await screen.findByTestId("orb-style-deckpane.orb-radial");
+    expect(pluginOption).toBeInTheDocument();
+    expect(screen.getByTestId("orb-style-builtin.orb-stack")).toBeInTheDocument();
+
+    fireEvent.click(pluginOption);
+    await waitFor(() => {
+      expect(ipcMocks.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ orbStyle: "deckpane.orb-radial" }),
+      );
+    });
+  });
   it("全局快捷键录制器拒绝跨动作重复热键并接受唯一有效热键", async () => {
     render(<SettingsApp />);
     await screen.findByRole("button", { name: "全局快捷键" });
