@@ -822,7 +822,9 @@ unsafe extern "system" fn low_level_mouse_proc(
                     ctx.cursor.y.store(ms.pt.y, Ordering::Relaxed);
                     ctx.cursor.has_pos.store(true, Ordering::Release);
                     if wheel_step != 0 {
-                        ctx.cursor.wheel_delta.fetch_add(wheel_step, Ordering::AcqRel);
+                        ctx.cursor
+                            .wheel_delta
+                            .fetch_add(wheel_step, Ordering::AcqRel);
                     }
                     let _ = ctx.tx.try_send(());
                 }
