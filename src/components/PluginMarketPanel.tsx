@@ -23,12 +23,14 @@ const CAPABILITY_TABS: Array<{ id: string; label: string }> = [
   { id: "all", label: "全部" },
   { id: "theme", label: "主题" },
   { id: "card", label: "卡片" },
+  { id: "orb", label: "悬浮球" },
 ];
 
 /** 未知能力值一律忽略，避免索引里出现新类型时整页报错 */
 function capabilityLabel(capability: string): string {
   if (capability === "theme") return "主题";
   if (capability === "card") return "卡片";
+  if (capability === "orb") return "悬浮球";
   return "不支持";
 }
 

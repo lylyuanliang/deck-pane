@@ -9,6 +9,7 @@ import type { DockMode } from "./types";
 import type { DockSettings } from "./types";
 import type { LayoutHistoryEntry } from "./types";
 import type { PluginManifest } from "./types";
+import type { OrbSkinAssets } from "./orbSkin";
 import type { Recurrence } from "./reminderTypes";
 
 /** 已加载的主题插件资产 */
@@ -26,6 +27,8 @@ export interface LoadedPlugin {
   themes: LoadedTheme[];
   /** 来源：builtin=随应用安装目录分发（不可卸载）；user=市场装进数据目录（可卸载） */
   source?: "builtin" | "user";
+  /** 悬浮球皮肤：模板 HTML + 清洗后的 CSS + 令牌（插件未贡献时为 undefined） */
+  orb?: OrbSkinAssets;
 }
 
 /** 随笔元数据摘要 */

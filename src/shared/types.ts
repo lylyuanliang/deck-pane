@@ -106,8 +106,8 @@ export interface OrganizerTileSize {
   grid: number;
 }
 
-/** 桌面悬浮控制球样式：stack = 卡片堆叠面板，radial-stack = 环形快捷菜单 + 堆叠页卡 */
-export type OrbStyle = "stack" | "radial-stack";
+/** 桌面悬浮控制球样式：内置兜底 builtin.orb-stack，其余为已装插件提供的皮肤 id */
+export type OrbStyle = string;
 
 export interface DockSettings {
   themeId: string;
@@ -189,6 +189,17 @@ export interface ThemeContribution {
 export interface PluginContributions {
   themes?: ThemeContribution[];
   cardTypes?: CardTypeContribution[];
+  /** 悬浮球皮肤贡献（一个插件只能带一套） */
+  orb?: OrbContribution;
+}
+
+/** 悬浮球皮肤清单项：只有资源路径，实际 HTML/CSS 由后端加载并清洗后下发 */
+export interface OrbContribution {
+  id: string;
+  name: string;
+  entry: string;
+  css?: string;
+  tokens?: string;
 }
 
 export interface PluginManifest {

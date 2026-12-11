@@ -10,13 +10,13 @@ import { CardGalleryModal } from "../components/CardGalleryModal";
 
 import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
 
-import {
-  FloatingRadialStack,
-  type RadialPagePreview,
-} from "../components/FloatingRadialStack";
-
 import { FloatingStack } from "../components/FloatingStack";
+import { OrbPluginSkin } from "../components/orb/OrbPluginSkin";
 import { pageThumbnails } from "../shared/pageThumbs";
+import {
+  resolveOrbSkinId,
+  type OrbSkinAssets,
+} from "../shared/orbSkin";
 import type { PageThumb } from "../shared/pageThumbs";
 
 import type { PageSummary } from "../components/PageDots";
@@ -46,6 +46,8 @@ import {
   readWallpaperInfo,
 
   saveSettings,
+  listPlugins,
+  listenPluginsUpdated,
 
   updateDesktopHitRects,
 
@@ -539,6 +541,78 @@ export function DesktopApp() {
     },
     [setSettings],
   );
+
+  // 悬浮球皮肤：从已加载插件里筛出 contributes.orb，并按 settings.orbStyle 解析出可用 id
+  const [orbSkins, setOrbSkins] = useState<Array<OrbSkinAssets & { pluginId: string }>>([]);
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const loaded = await listPlugins();
+        if (cancelled) return;
+        const skins = (loaded ?? [])
+          .filter((plugin) => Boolean(plugin.orb?.html?.trim()))
+          .map((plugin) => ({ ...(plugin.orb as OrbSkinAssets), pluginId: plugin.manifest.id }));
+        setOrbSkins(skins);
+      } catch {
+        if (!cancelled) setOrbSkins([]);
+      }
+    };
+    void load();
+    const unlisten = listenPluginsUpdated(() => void load());
+    return () => {
+      cancelled = true;
+      void unlisten.then((fn) => fn()).catch(() => {});
+    };
+  }, []);
+
+  const resolvedOrbSkinId = useMemo(
+    () => resolveOrbSkinId(settings.orbStyle, orbSkins.map((skin) => skin.id)),
+    [orbSkins, settings.orbStyle],
+  );
+  // 禁用插件不参与渲染：已安装但被禁用的皮肤保留存储值，渲染回退内置（不覆写选择）
+  const activeOrbSkin = useMemo(
+    () =>
+      orbSkins.find(
+        (skin) =>
+          skin.id === resolvedOrbSkinId &&
+          (settings.enabledPlugins ?? []).includes(skin.pluginId),
+      ),
+    [orbSkins, resolvedOrbSkinId, settings.enabledPlugins],
+  );
+
+  // 未命中（插件被卸载/禁用、或旧值 stack/radial-stack）→ 写回内置 id，避免每次启动重复回退
+  useEffect(() => {
+    if ((settings.orbStyle ?? "") === resolvedOrbSkinId) return;
+    setSettings((prev) => {
+      if ((prev.orbStyle ?? "") === resolvedOrbSkinId) return prev;
+      const next: DockSettings = { ...prev, orbStyle: resolvedOrbSkinId };
+      void saveSettings(next);
+      return next;
+    });
+  }, [resolvedOrbSkinId, setSettings, settings.orbStyle]);
+
+  // 页名与内置堆叠面板共用同一个存储键，切皮肤不丢名字
+  const [orbPageNames, setOrbPageNames] = useState<Record<string, string>>(() => {
+    try {
+      const raw = window.localStorage.getItem("td_workspace_page_names_v1");
+      const parsed = raw ? JSON.parse(raw) : {};
+      return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const renameOrbPage = useCallback((page: number, name: string) => {
+    setOrbPageNames((prev) => {
+      const next = { ...prev, [String(page)]: name };
+      try {
+        window.localStorage.setItem("td_workspace_page_names_v1", JSON.stringify(next));
+      } catch {
+        // localStorage 不可用时只保留内存态
+      }
+      return next;
+    });
+  }, []);
 
   const visibleCards = allCardsHidden ? [] : cards.filter((c) => !c.hidden);
 
@@ -1630,46 +1704,46 @@ export function DesktopApp() {
     pageWidthPx,
     viewportHeight,
   ]);
-  // 迷你几何缩略图（纯坐标归一化，零截图、零额外 DOM 挂载）
-  const radialPagePreviews = useMemo<RadialPagePreview[]>(() => {
-    const usableW = Math.max(240, pageWidthPx);
-    const usableH = Math.max(200, viewportHeight - PAGE_BAR_RESERVE_PX);
-    return Array.from({ length: pagedLayout.pageCount }, (_, pIdx) => {
-      const list = pagedCards.filter((c) => pageIndexOf(c) === pIdx);
-      return {
-        cardCount: list.length,
-        wireframes: list.map((card, cIdx) => {
-          const x = Math.max(0, Math.min(92, (inPageXOf(card) / usableW) * 100));
-          const yPx =
-            card.desktopLayout.canvasY ??
-            card.desktopLayout.yPct * viewportHeight;
-          const y = Math.max(0, Math.min(88, (yPx / usableH) * 100));
-          const w = Math.max(
-            12,
-            Math.min(100 - x, (card.desktopLayout.width / usableW) * 100),
-          );
-          const h = Math.max(
-            14,
-            Math.min(100 - y, (card.desktopLayout.height / usableH) * 100),
-          );
-          return {
-            xPct: Number(x.toFixed(1)),
-            yPct: Number(y.toFixed(1)),
-            wPct: Number(w.toFixed(1)),
-            hPct: Number(h.toFixed(1)),
-            accent: cIdx === 0,
-          };
-        }),
-      };
-    });
-  }, [
-    pagedLayout.pageCount,
-    pagedCards,
-    pageIndexOf,
-    inPageXOf,
-    pageWidthPx,
-    viewportHeight,
-  ]);
+
+  const orbSkinData = useMemo(
+    () => ({
+      pages: stackPageThumbs.map((thumb, index) => ({
+        index,
+        name: orbPageNames[String(index)]?.trim() || `工作区 ${index + 1}`,
+        cardCount: pageCardCounts[index] ?? 0,
+        thumb,
+      })),
+      currentPage,
+      explicitPages,
+      allCardsHidden,
+    }),
+    [allCardsHidden, currentPage, explicitPages, orbPageNames, pageCardCounts, stackPageThumbs],
+  );
+
+  const handleOrbSkinAction = useCallback(
+    (action: string) => {
+      switch (action) {
+        case "new-card":
+          setGalleryOpen(true);
+          break;
+        case "cycle-theme":
+          handleCycleTheme();
+          break;
+        case "align-desktop":
+          handleAlignDesktopCompact();
+          break;
+        case "toggle-hide-all":
+          setAllCardsHidden((prev) => !prev);
+          break;
+        case "open-settings":
+          void openSettingsWindow();
+          break;
+        default:
+          break;
+      }
+    },
+    [handleAlignDesktopCompact, handleCycleTheme],
+  );
 
   return (
     <main
@@ -1909,16 +1983,12 @@ export function DesktopApp() {
 
 
 
-      {(settings.orbStyle ?? "stack") === "radial-stack" ? (
-        <FloatingRadialStack
+      {activeOrbSkin ? (
+        <OrbPluginSkin
+          skin={activeOrbSkin}
           xPct={settings.orbPosition.xPct}
           yPct={settings.orbPosition.yPct}
-          currentPage={currentPage}
-          pageCount={pagedLayout.pageCount}
-          explicitPages={explicitPages}
-          pagePreviews={radialPagePreviews}
-          canRemoveCurrentPage={canRemoveCurrentPage}
-          allCardsHidden={allCardsHidden}
+          data={orbSkinData}
           onMove={handleOrbMove}
           onMoveEnd={handleOrbMoveEnd}
           onPageChange={(target) => goToPage(target)}
@@ -1931,11 +2001,9 @@ export function DesktopApp() {
             goToPage(next - 1, next);
           }}
           onRemovePage={handleRemoveCurrentEmptyPage}
-          onNewCard={() => setGalleryOpen(true)}
-          onCycleTheme={handleCycleTheme}
-          onAlignDesktop={handleAlignDesktopCompact}
-          onToggleHideAllCards={() => setAllCardsHidden((prev) => !prev)}
-          onOpenSettings={() => void openSettingsWindow()}
+          onAction={(action) => handleOrbSkinAction(action)}
+          onPageRename={renameOrbPage}
+          onRequestHitRects={reportHitRects}
         />
       ) : (
         <FloatingStack

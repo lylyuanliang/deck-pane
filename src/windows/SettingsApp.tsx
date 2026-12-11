@@ -27,6 +27,7 @@ import { saveLayoutHistory } from "../shared/ipc";
 import { saveSettings } from "../shared/ipc";
 import { setDesktopIconsHidden } from "../shared/ipc";
 import { toggleDrawer } from "../shared/ipc";
+import { BUILTIN_ORB_SKIN_ID, resolveOrbSkinId } from "../shared/orbSkin";
 import type { LoadedPlugin } from "../shared/ipc";
 import type { LoadedTheme } from "../shared/ipc";
 import { applyThemeTokens } from "../shared/themeEngine";
@@ -215,7 +216,27 @@ export function SettingsApp({
   const [settings, setSettings] = useState<DockSettings>(
     initialSettings ?? DEFAULT_DOCK_SETTINGS,
   );
-  const [plugins, setPlugins] = useState<LoadedPlugin[]>(initialPlugins ?? []);
+  const [plugins, setPlugins] = useState<LoadedPlugin[]>(initialPlugins ?? []);  // 悬浮球样式选项：内置兜底 + 已装插件贡献的皮肤
+  const orbStyleOptions = useMemo(() => {
+    const builtin: { id: string; title: string; desc: string; pluginId?: string } = {
+      id: BUILTIN_ORB_SKIN_ID,
+      title: "卡片堆叠面板",
+      desc: "左侧竖排快捷工具 + 右侧堆叠工作区与完整页表（内置兜底）",
+    };
+    const fromPlugins = plugins
+      .filter((plugin) => Boolean(plugin.orb?.html?.trim()))
+      .map((plugin) => ({
+        id: plugin.orb!.id,
+        title: plugin.orb!.name || plugin.manifest.name,
+        desc: `来自插件 ${plugin.manifest.name}`,
+        pluginId: plugin.manifest.id,
+      }));
+    return [builtin, ...fromPlugins];
+  }, [plugins]);
+  const pluginOrbIds = useMemo(
+    () => orbStyleOptions.filter((opt) => opt.id !== BUILTIN_ORB_SKIN_ID).map((opt) => opt.id),
+    [orbStyleOptions],
+  );
   const [cards, setCards] = useState<CardInstance[]>([]);
   const [layoutHistory, setLayoutHistory] = useState<LayoutHistoryEntry[]>([]);
   const [fetchedAdjacentEdges, setFetchedAdjacentEdges] = useState<DockEdge[]>(
@@ -1473,19 +1494,8 @@ export function SettingsApp({
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-2">
-                {[
-                  {
-                    id: "stack" as const,
-                    title: "卡片堆叠面板",
-                    desc: "左侧竖排快捷工具 + 右侧堆叠工作区与完整页表",
-                  },
-                  {
-                    id: "radial-stack" as const,
-                    title: "环形菜单 + 堆叠页卡",
-                    desc: "五向环形悬浮按钮 + 景深迷你布局缩略图，全元素跟随主题",
-                  },
-                ].map((opt) => {
-                  const active = (settings.orbStyle ?? "stack") === opt.id;
+                {orbStyleOptions.map((opt) => {
+                  const active = resolveOrbSkinId(settings.orbStyle, pluginOrbIds) === opt.id;
                   return (
                     <button
                       key={opt.id}
@@ -1496,6 +1506,11 @@ export function SettingsApp({
                           {
                             ...settings,
                             orbStyle: opt.id,
+                            // 选中插件皮肤时自动启用该插件，避免"选了却回退内置"
+                            enabledPlugins:
+                              opt.pluginId && !settings.enabledPlugins.includes(opt.pluginId)
+                                ? [...settings.enabledPlugins, opt.pluginId]
+                                : settings.enabledPlugins,
                           },
                           `已切换悬浮球样式为「${opt.title}」`,
                         )
