@@ -10,5 +10,20 @@
     "修复市场安装丢文件：清单声明的资源（卡片入口、悬浮球模板/CSS/令牌）现在会一并落地，缺失时直接报错而不是静默安装",
     "插件管理补「迁移旧插件」入口与安装路径提示，三种安装方式统一落到应用安装目录下的 plugins"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v1.1.0-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "70a810c79f78e1824498588de5e16b2626d103884c88b67ad6a5f8a16fc64e5f",
+      "size": 5675382,
+      "sizeText": "5.41 MiB"
+    },
+    {
+      "name": "DeckPane-v1.1.0-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "915183d60f644762750af8db4803be1bccf99f574e0440ba2b9535e2248982da",
+      "size": 4637075,
+      "sizeText": "4.42 MiB"
+    }
+  ]
 }
