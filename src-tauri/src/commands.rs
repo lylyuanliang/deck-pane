@@ -4111,8 +4111,11 @@ pub async fn reminder_act(
     state: State<'_, AppState>,
     act: crate::reminders::ReminderAct,
 ) -> Result<crate::reminders::ReminderView, String> {
+    let mut act = act;
     let view = {
         let mut store = state.reminders.lock().map_err(|_| "提醒存储锁失效")?;
+        // 先把时间点校正到真实触发点，保证事件与广播都用同一个 occurrence_at
+        act.occurrence_at = store.resolve_action_occurrence(&act.id, &act.occurrence_at)?;
         store.act(act.clone())?
     };
     let _ = app.emit("state:reminders-updated", ());

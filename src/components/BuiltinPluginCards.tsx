@@ -51,6 +51,7 @@ import {
   ReminderTimeField,
 } from "./TodoCardParts";
 import { ReminderActions } from "./ReminderActions";
+import { actionOccurrenceAt } from "../shared/reminderOccurrence";
 import { ReminderManagerPanel } from "./ReminderManagerPanel";
 import TodoCalendar from "./TodoCalendar";
 
@@ -755,7 +756,7 @@ function TodoListNativeCard({
       if (row) {
         await reminderAct({
           id: row.id,
-          occurrenceAt: row.nextFireAt ?? new Date().toISOString(),
+          occurrenceAt: actionOccurrenceAt(row),
           action,
         });
       }

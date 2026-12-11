@@ -9,6 +9,7 @@ import {
   reminderDelete,
   reminderQuery,
 } from "../shared/ipc";
+import { actionOccurrenceAt } from "../shared/reminderOccurrence";
 import type { ReminderView } from "../shared/ipc";
 import { useTodoSources } from "../shared/todoSources";
 import type { CardInstance } from "../shared/types";
@@ -121,7 +122,7 @@ export function ReminderManagerPanel({
       try {
         await reminderAct({
           id: view.id,
-          occurrenceAt: view.nextFireAt ?? new Date().toISOString(),
+          occurrenceAt: actionOccurrenceAt(view),
           action,
         });
         await refresh();

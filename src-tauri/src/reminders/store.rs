@@ -596,9 +596,66 @@ impl ReminderStore {
         })
     }
 
+    /// 找出「已触发但还没有 done / skip / snooze」的最近一个触发点。
+    ///
+    /// 动作必须落在界面显示的那条触发点上；客户端若带错时间（例如用了 next_fire_at
+    /// 或当前时间），事件就会写到另一个 occurrence_at 上，前端 pending 过滤仍认为
+    /// 这条没处理，用户看到的就是「按钮点了没反应」。
+    pub fn latest_unhandled_fired(&self, id: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT e.occurrence_at FROM reminder_events e
+                 WHERE e.reminder_id = ?1 AND e.action = 'fired'
+                   AND NOT EXISTS (
+                     SELECT 1 FROM reminder_events h
+                     WHERE h.reminder_id = e.reminder_id
+                       AND h.occurrence_at = e.occurrence_at
+                       AND h.action IN ('done', 'skip', 'snooze')
+                   )
+                 ORDER BY e.occurrence_at DESC LIMIT 1",
+                params![id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    /// 把客户端给的 occurrence_at 校正到真实触发点：
+    /// 给的串本身是已触发点时原样保留（提前 10 分钟处理也算），否则回退到最近的未处理触发点。
+    pub fn resolve_action_occurrence(
+        &self,
+        id: &str,
+        occurrence_at: &str,
+    ) -> Result<String, String> {
+        let is_fired: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM reminder_events
+                 WHERE reminder_id = ?1 AND occurrence_at = ?2 AND action = 'fired'",
+                params![id, occurrence_at],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if is_fired.is_some() {
+            return Ok(occurrence_at.to_string());
+        }
+        Ok(self
+            .latest_unhandled_fired(id)?
+            .unwrap_or_else(|| occurrence_at.to_string()))
+    }
+
     /// 写入动作事件或切换暂停状态
     pub fn act(&mut self, act: ReminderAct) -> Result<ReminderView, String> {
         let now = Local::now().to_rfc3339();
+        // done / skip / snooze 落到真实触发点，避免客户端时间点漂移导致「点了没反应」
+        let act = match act.action.as_str() {
+            "done" | "skip" | "snooze" => ReminderAct {
+                occurrence_at: self.resolve_action_occurrence(&act.id, &act.occurrence_at)?,
+                ..act
+            },
+            _ => act,
+        };
         match act.action.as_str() {
             "done" | "skip" | "snooze" => {
                 self.conn
@@ -852,6 +909,52 @@ mod tests {
         assert_eq!(store.view_by_id(&id).unwrap().state, "active");
     }
 
+    #[test]
+    fn act_lands_on_latest_unhandled_fired_occurrence() {
+        let mut store = store();
+        let id = store.upsert(put("t1", "测试提醒")).unwrap().id;
+        let fired_at = "2026-12-12T00:26:00+08:00";
+        store.mark_fired(&id, fired_at).unwrap();
+
+        // 客户端带错了时间（例如 next_fire_at 或当前时间）
+        let view = store
+            .act(ReminderAct {
+                id: id.clone(),
+                occurrence_at: "2026-12-12T00:31:00+08:00".into(),
+                action: "done".into(),
+                note: None,
+            })
+            .unwrap();
+
+        let done: Vec<&str> = view
+            .occurrences
+            .iter()
+            .filter(|item| item.state == "done")
+            .map(|item| item.at.as_str())
+            .collect();
+        assert_eq!(done, vec![fired_at], "done 必须落在真正触发的那一点上");
+        assert!(store.latest_unhandled_fired(&id).unwrap().is_none());
+    }
+
+    #[test]
+    fn act_keeps_explicit_unfired_occurrence_for_early_actions() {
+        let mut store = store();
+        let id = store.upsert(put("t1", "提前完成")).unwrap().id;
+        // 没有任何已触发事件：提前处理时保留客户端给的触发点
+        let next = "2026-12-12T18:36:00+08:00";
+        let view = store
+            .act(ReminderAct {
+                id: id.clone(),
+                occurrence_at: next.into(),
+                action: "skip".into(),
+                note: None,
+            })
+            .unwrap();
+        assert!(view
+            .occurrences
+            .iter()
+            .any(|item| item.at == next && item.state == "skipped"));
+    }
     #[test]
     fn expand_returns_recurring_occurrences_in_range() {
         let mut store = store();

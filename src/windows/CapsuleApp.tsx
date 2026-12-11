@@ -14,6 +14,7 @@ import {
   reminderQuery,
   revealCard,
 } from "../shared/ipc";
+import { actionOccurrenceAt } from "../shared/reminderOccurrence";
 import type { LoadedPlugin, ReminderView } from "../shared/ipc";
 import type { DockSettings } from "../shared/types";
 import {
@@ -217,7 +218,9 @@ export function CapsuleApp() {
 
   const act = useCallback(
     async (item: ReminderView, action: "done" | "skip" | "snooze", minutes = 10) => {
-      const occurrenceAt = item.nextFireAt ?? new Date().toISOString();
+      // 必须携带界面上那条「已到点」的 occurrence_at：
+      // 事件按 (提醒 id, 触发点, 动作) 归并，带错时间点就等于没处理，界面会原样留着这条。
+      const occurrenceAt = actionOccurrenceAt(item);
       // 立刻进入"处理中"：用户点了就有反馈，也挡住连点发出的重复请求
       setBusyId(item.id);
       try {
@@ -230,25 +233,27 @@ export function CapsuleApp() {
               ? new Date(Date.now() + minutes * 60_000).toISOString()
               : undefined,
         });
+        // 只有"完成"才算消解一条；稍后 / 跳过之后这条仍然待处理。
+        // 之前这里无条件 dispatch resolved，会让 unread 归零并把胶囊压回折叠态，
+        // 用户看到的就是"按钮点了没反应、胶囊反而缩回去"。
+        if (action === "done") {
+          dispatch({ type: "resolved", id: item.id });
+        }
+        // 用本次 refresh 的真实结果判断是否还有待处理项，避免读到旧闭包里的 items
+        const pending = await refresh();
+        if (pending.length === 0) {
+          await capsuleHide();
+        } else {
+          // 还有待处理项：保持展开并把窗口尺寸校正回展开态，不依赖上一帧状态
+          dispatch({ type: "expand" });
+          const height = capsuleExpandedHeight(pending.length);
+          await applyWindowSize(CAPSULE_EXPANDED_WIDTH, height);
+        }
       } catch {
         // 失败时保持现状，等待下一次刷新
-      }
-      // 只有"完成"才算消解一条；稍后 / 跳过之后这条仍然待处理。
-      // 之前这里无条件 dispatch resolved，会让 unread 归零并把胶囊压回折叠态，
-      // 用户看到的就是"按钮点了没反应、胶囊反而缩回去"。
-      if (action === "done") {
-        dispatch({ type: "resolved", id: item.id });
-      }
-      // 用本次 refresh 的真实结果判断是否还有待处理项，避免读到旧闭包里的 items
-      const pending = await refresh();
-      setBusyId(null);
-      if (pending.length === 0) {
-        await capsuleHide();
-      } else {
-        // 还有待处理项：保持展开并把窗口尺寸校正回展开态，不依赖上一帧状态
-        dispatch({ type: "expand" });
-        const height = capsuleExpandedHeight(pending.length);
-        await applyWindowSize(CAPSULE_EXPANDED_WIDTH, height);
+      } finally {
+        // 无论成功失败都要解除"处理中"，否则四个按钮会永久禁用，看起来像点不动
+        setBusyId(null);
       }
     },
     [refresh],

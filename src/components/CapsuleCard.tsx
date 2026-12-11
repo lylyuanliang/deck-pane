@@ -2,6 +2,7 @@
 // 状态机抽成纯函数，便于单测
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
+import { activeSnoozeUntil, unhandledFiredOccurrences } from "../shared/reminderOccurrence";
 import type { ReminderView } from "../shared/ipc";
 
 export interface CapsuleState {
@@ -360,25 +361,25 @@ function IconAction({
 
 /** 折叠态摘要里的时间：已到点优先，其次下一次触发 */
 function formatOccurrence(item: ReminderView): string {
-  const handled = new Set(
-    item.occurrences
-      .filter((occurrence) => occurrence.state === "done" || occurrence.state === "skipped")
-      .map((occurrence) => occurrence.at),
-  );
-  const fired = item.occurrences.filter(
-    (occurrence) => occurrence.state === "fired" && !handled.has(occurrence.at),
-  );
+  const pad = (value: number) => String(value).padStart(2, "0");
+  // 稍后提醒：先给出"已稍后 → HH:MM"的可见反馈，否则用户会以为按钮没生效
+  const snoozeUntil = activeSnoozeUntil(item);
+  if (snoozeUntil) {
+    const at = new Date(snoozeUntil);
+    if (!Number.isNaN(at.getTime())) {
+      return `已稍后 ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+    }
+  }
+  const fired = unhandledFiredOccurrences(item);
   if (fired.length > 0) {
     const at = new Date(fired[fired.length - 1].at);
     if (!Number.isNaN(at.getTime())) {
-      const padFired = (value: number) => String(value).padStart(2, "0");
-      return `已到点 ${padFired(at.getHours())}:${padFired(at.getMinutes())}`;
+      return `已到点 ${pad(at.getHours())}:${pad(at.getMinutes())}`;
     }
   }
   const next = item.nextFireAt ? new Date(item.nextFireAt) : null;
   if (!next || Number.isNaN(next.getTime())) {
     return item.kind === "recurring" ? "周期提醒" : "待提醒";
   }
-  const pad = (value: number) => String(value).padStart(2, "0");
   return `${next.getMonth() + 1}/${next.getDate()} ${pad(next.getHours())}:${pad(next.getMinutes())}`;
 }

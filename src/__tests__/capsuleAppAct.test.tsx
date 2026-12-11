@@ -176,6 +176,64 @@ describe("CapsuleApp 动作接线", () => {
     await waitFor(() => expect(ipcMocks.capsuleHide).toHaveBeenCalled());
   });
 
+  it("已到点的一次性提醒：完成时携带 fired 的 occurrence_at，处理后从胶囊消失", async () => {
+    const fired = {
+      ...reminder,
+      kind: "once" as const,
+      nextFireAt: null,
+      occurrences: [{ at: "2026-12-12T00:26:00+08:00", state: "fired" as const }],
+    };
+    const handled = {
+      ...fired,
+      occurrences: [{ at: "2026-12-12T00:26:00+08:00", state: "done" as const }],
+    };
+    ipcMocks.reminderQuery
+      .mockResolvedValueOnce([fired])
+      .mockResolvedValueOnce([handled])
+      .mockResolvedValue([]);
+
+    render(<CapsuleApp />);
+    await screen.findByTestId("capsule-expanded");
+    expect(screen.getByText("已到点 00:26")).toBeInTheDocument();
+
+    clickAction("完成");
+
+    await waitFor(() =>
+      expect(ipcMocks.reminderAct).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "rem-1",
+          action: "done",
+          // 关键：必须是界面显示的那条触发点，而不是当前时间或 nextFireAt
+          occurrenceAt: "2026-12-12T00:26:00+08:00",
+        }),
+      ),
+    );
+    await waitFor(() => expect(ipcMocks.capsuleHide).toHaveBeenCalled());
+  });
+
+  it("周期提醒：既有已触发点又有下次触发点时，动作打在已触发点上", async () => {
+    const recurring = {
+      ...reminder,
+      kind: "recurring" as const,
+      nextFireAt: "2026-12-12T18:36:00+08:00",
+      occurrences: [{ at: "2026-12-11T18:36:00+08:00", state: "fired" as const }],
+    };
+    ipcMocks.reminderQuery.mockResolvedValue([recurring]);
+
+    render(<CapsuleApp />);
+    await screen.findByTestId("capsule-expanded");
+    clickAction("跳过本次");
+
+    await waitFor(() =>
+      expect(ipcMocks.reminderAct).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: "skip",
+          occurrenceAt: "2026-12-11T18:36:00+08:00",
+        }),
+      ),
+    );
+  });
+
   it("点「打开来源」：打开来源卡片并隐藏胶囊", async () => {
     render(<CapsuleApp />);
     await screen.findByTestId("capsule-expanded");
