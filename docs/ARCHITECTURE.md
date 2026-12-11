@@ -51,7 +51,9 @@ deck-pane/
 ├── src/                                       # React + TypeScript 前端
 │   ├── windows/                               # DesktopApp / DrawerApp / SettingsApp
 │   ├── components/                            # CardShell / CardContent / 各类卡片 / Orb / Gallery
+│   │   └── orb/OrbPluginSkin.tsx              # 插件悬浮球渲染器：HTML 模板 + data-orb 绑定 + repeat + 值节点
 │   ├── shared/                                # types / ipc / useCardWorkspace / layoutEngine / themeEngine / useNativeFileDrop / pluginBridge / schemaForm
+│   │   └── orbSkin.ts                         # 悬浮球皮肤契约（绑定名/值名/旧值映射/回退解析）
 │   └── __tests__/                             # Vitest 测试套件
 └── src-tauri/                                 # Rust 后端与 Tauri 配置
     ├── tauri.conf.json / Cargo.toml
@@ -61,7 +63,7 @@ deck-pane/
         ├── commands.rs                        # AppState 与全部 #[tauri::command] 暴露接口
         ├── storage/                           # paths / atomic_json / notes / vault / clipboard_db / mail_db
         ├── mail/                              # 邮箱预设 / IMAP(SChannel) 客户端 / Gmail OAuth2 PKCE
-        ├── plugins/                           # manifest 权限校验 / 本地插件扫描与入口安全读取
+        ├── plugins/                           # manifest 权限校验 / 本地插件扫描与入口安全读取 / orb 模板 HTML 清洗
         └── win32/                             # 双态与系统集成 Win32 模块
 ```
 

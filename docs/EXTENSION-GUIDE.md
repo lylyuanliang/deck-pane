@@ -2,12 +2,13 @@
 
 本文件是插件作者与后续维护者的契约来源。它描述 **什么能做、什么必须做、什么绝对不许做**；架构层面的原因见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
-## 1. 两种扩展形态
+## 1. 三种扩展形态
 
 | 形态 | 贡献点 | 运行方式 | 能力 |
 | :--- | :--- | :--- | :--- |
 | 主题插件 | `contributes.themes[]` | 纯 CSS 变量注入 | 覆盖配色、圆角、字体等 `--td-*` 令牌 |
 | 卡片插件 | `contributes.cardTypes[]` | 受控沙箱 `iframe` + Host Bridge | 新增卡片类型及其交互 |
+| 悬浮球皮肤 | `contributes.orb`（对象） | 宿主挂载 HTML 模板 + CSS，行为由宿主绑定 | 替换桌面悬浮球的外观、排布与页卡形态（不支持 JS，见 §4.3） |
 
 宿主自带的「核心卡片」（容器 / 文件夹镜像 / 随笔 / 保险箱）不走插件目录；**所有扩展卡都以插件形式交付**（含官方的邮箱聚合 `bundled-plugins/builtin.mail`），因此扩展卡契约就是唯一契约。
 
@@ -29,7 +30,7 @@
 <exeDir>/plugins/            # 用户插件：市场安装 / npm / 手动解压，三种方式都落这里
 └── my.plugin/
     ├── manifest.json      # 唯一必需的入口
-    ├── index.html         # 卡片入口（沙箱 iframe 加载）
+    ├── index.html         # 卡片入口（沙箱 iframe 加载；纯皮肤插件可只有 orb.html）
     ├── style.css
     └── assets/
 <dataRoot>/plugins/          # 旧位置（1.0.0 及以前），只读扫描 + 一次性迁移来源
@@ -102,6 +103,7 @@
 
 权限升级：新版本若比已装版本多要权限，宿主会中止安装并要求用户确认，**不会静默提权**。
 
+
 ## 4. `contributes.cardTypes[]` 字段
 
 | 字段 | 必填 | 说明 |
@@ -150,6 +152,100 @@
 
 唯一卡片仍可删除后重新创建；删除是"释放名额"的唯一途径。
 
+## 4.3 悬浮球皮肤（`contributes.orb`）
+
+插件可以替换桌面悬浮球的外观与排布。一个插件最多贡献一套皮肤，值为对象而不是数组。
+
+```json
+"contributes": {
+  "orb": {
+    "id": "vendor.orb-name",
+    "name": "市场与设置里显示的名字",
+    "entry": "orb.html",
+    "css": "orb.css",
+    "tokens": "orb.tokens.json"
+  }
+}
+```
+
+| 字段 | 必填 | 说明 |
+| :--- | :--- | :--- |
+| `id` | 是 | 必须带厂商前缀（含 `.`），`[a-z0-9._-]`，全局唯一；就是 `settings.orbStyle` 存的字符串 |
+| `name` | 是 | 设置页与市场显示名，≤40 字 |
+| `entry` | 是 | 模板 HTML，相对插件目录，不允许 `..` 或绝对路径 |
+| `css` | 否 | 皮肤样式，走与主题相同的清洗（剥 `@import`、外链 `url(http…)`、`expression()`） |
+| `tokens` | 否 | 覆盖 `--td-*` 令牌的 JSON |
+
+### 硬性限制（务必先读）
+
+| 限制 | 说明 |
+| :--- | :--- |
+| **不支持 JavaScript** | 模板里不能写 `<script>`、`on*` 事件属性、`javascript:`；宿主会剥离。想要动效只能用 CSS（`transition` / `@keyframes` / `:has()`） |
+| **不支持 iframe** | `<iframe>`、`<object>`、`<embed>` 会被移除；带外框的沙箱会让桌面出现点击死区 |
+| **不能新增交互** | 行为只能挂在下面列出的 `data-orb` 绑定名上，宿主没有对应的交互做不了 |
+| **不能引用包外资源** | 图片、字体必须放在插件目录内 |
+
+### 行为绑定 `data-orb`
+
+宿主在模板里按名字找节点并挂行为；绑定节点会自动成为命中区域，装饰节点不会（所以装饰画多大都不挡桌面点击）。
+
+| 绑定 | 宿主行为 | 缺失时 |
+| :--- | :--- | :--- |
+| `drag` | 拖拽、写回 `settings.orbPosition`、悬停展开 | 球照常显示但不跟手 |
+| `panel` | 展开/收起、防越界、面板内滚轮翻页 | 面板不展开 |
+| `actions` + 子节点 `data-action` | 点击执行宿主动作 | 该动作无入口 |
+| `pager` + 子节点 `data-pager` | `prev` / `next` / `add` / `remove` | 该按钮无入口 |
+| `dots` | 可点击页码点 | 无 |
+| `stage` | 承载页卡 | 无页面区 |
+| `page-card` | 切页、双击重命名、当前页态 | 无切页能力 |
+
+动作白名单（`data-action` 只能取这些值）：`new-card`、`cycle-theme`、`align-desktop`、`toggle-hide-all`、`open-settings`。
+
+### 页卡重复模板
+
+页数是运行期数据（1~4 页），页卡用 `<template data-orb-repeat="pages">` 声明，宿主按页克隆并写入 `data-page`：
+
+```html
+<div data-orb="stage">
+  <template data-orb-repeat="pages">
+    <div data-orb="page-card">
+      <span data-orb-value="page-index" data-format="padded"></span>
+      <div data-orb-value="thumbnail"></div>
+      <span data-orb-value="page-name"></span>
+    </div>
+  </template>
+</div>
+```
+
+### 只读值节点 `data-orb-value`
+
+| 值 | 可用属性 | 输出 |
+| :--- | :--- | :--- |
+| `page-badge` | — | `1/3` |
+| `current-page` / `page-count` | `data-format="padded"` | `1` / `03` |
+| `page-index` | `data-format="padded"`（只在 repeat 内） | `01` |
+| `page-name` | — | 页名 |
+| `card-count` | `data-page="current\|next\|0..3"`、`data-prefix`、`data-suffix` | `4` |
+| `thumbnail` | `data-page`、`data-variant="layout\|density"` | 布局缩略图 SVG |
+| `dots` | — | 可点击页码点 |
+| `action-label` | `data-action="<id>"` | 动作中文名 |
+| `icon` | `data-name="plus\|theme\|grid\|eye\|gear"` | 宿主图标 |
+
+未知值名渲染为空且不报错，宿主升级后新增值名不会让旧插件报错。
+
+### 样式作用域
+
+模板根节点会被宿主挂上 `td-orb-skin-<id>` 类名（`. ` 与非法字符替换成 `-`）。**所有选择器都必须以该前缀开头**，否则可能污染其它界面：
+
+```css
+.td-orb-skin-deckpane-orb-radial .ball { width: 56px; height: 56px; }
+```
+
+### 兜底与调试
+
+皮肤加载失败、模板被清洗成空、插件被禁用或卸载时，宿主回退到内置「卡片堆叠面板」并静默改写 `settings.orbStyle`。宿主不做节点完整性校验——绑定缺失等于该功能不存在，装饰写坏了用户会自己换皮肤。
+
+调试：在设置 → 插件管理启用插件后，回到桌面悬停悬浮球即可看到效果；改完文件用托盘「重载本地插件」。
 ## 5. `configSchema` 与自动表单
 
 支持的字段类型：`string` / `number` / `boolean` / `select`。
