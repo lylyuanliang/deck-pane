@@ -282,59 +282,9 @@ describe("DesktopApp 视口翻页接线", () => {
   });
 
   // TODO(跳过)：desktop-page-bar（底部分页栏）在现有源码中不存在，
-  // 上游 PR #3 已用悬浮球面板取代底部页码条，等待「底部桌面分页栏」功能合并后再启用。
-  it.skip("底部分页栏精准居中在右栏工作区，且悬停滚轮可直接翻页（TODO：等待底部桌面分页栏 desktop-page-bar 功能合并后再启用）", async () => {
-    const { DesktopApp } = await import("../windows/DesktopApp");
-    render(<DesktopApp />);
-    await screen.findByText("桌面快捷整理");
-    const pageBar = screen.getByTestId("desktop-page-bar");
-    // 1024px 窗口下左栏右界 420.48px、右栏宽 603.52px → 右栏中心约 722px，绝不落到全屏 512px 撞上左卡
-    expect(Number.parseInt(pageBar.style.left, 10)).toBeGreaterThan(700);
-    expect(screen.queryByRole("scrollbar", { name: "桌面页面滚动" })).toBeNull();
-
-    // 普通鼠标在底部分页栏上直接纵向滚轮即可丝滑翻页
-    fireEvent.wheel(pageBar, { deltaY: 100 });
-    expect(await screen.findByText("开发工具 & 入口")).toBeInTheDocument();
-  });
 
   // TODO(跳过)：dock-tools-menu / dock-restore-cards（一体化桌面控制岛）在现有源码中不存在，
   // 现有实现是悬浮球面板 fs-actions，无「隐藏全部后收缩为恢复胶囊」交互。
-  // 等待「一体化桌面控制岛」功能合并后再启用。
-  it.skip("一体化桌面控制岛：工具菜单支持悬停/点击锁定、主题连点不关、与页签预览互斥，隐藏全部卡片后自动收缩为恢复胶囊（TODO：等待一体化桌面控制岛 dock-tools-menu / dock-restore-cards 功能合并后再启用）", async () => {
-    const { DesktopApp } = await import("../windows/DesktopApp");
-    const p0 = { ...oversizeCard, id: "p0", title: "待办卡", desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.5 } };
-    const p1 = { ...oversizeCard, id: "p1", title: "次页卡", desktopLayout: { ...oversizeCard.desktopLayout, page: 1, xPct: 0.5 } };
-    ipcMocks.loadCards.mockResolvedValue([organizerCard, p0, p1]);
-    render(<DesktopApp />);
-    await screen.findByText("待办卡");
-
-    // 1. 当前页有卡片时不渲染多余的「删除空白页」按钮
-    expect(screen.queryByTestId("page-remove")).toBeNull();
-
-    // 2. 先悬停页签弹出预览，再点击品牌工具图标锁定展开：页签预览互斥自动收起
-    fireEvent.mouseEnter(screen.getByTestId("page-dot-1"));
-    expect(await screen.findByTestId("page-preview-1")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("floating-orb-handle"));
-    expect(screen.getByTestId("dock-tools-menu")).toBeInTheDocument();
-    expect(screen.queryByTestId("page-preview-1")).toBeNull();
-
-    // 3. 点击「切换主题外观」保持菜单打开，便于连点预览；按 Esc 收起
-    fireEvent.click(screen.getByTestId("orb-action-cycle-theme"));
-    expect(screen.getByTestId("dock-tools-menu")).toBeInTheDocument();
-    fireEvent.keyDown(document, { key: "Escape" });
-    await vi.waitFor(() => expect(screen.queryByTestId("dock-tools-menu")).toBeNull());
-
-    // 4. 隐藏全部卡片后，底栏收缩为极简「显示卡片」恢复胶囊，点击一键恢复
-    fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
-    fireEvent.click(screen.getByTestId("orb-action-toggle-hide-all"));
-    expect(screen.queryByText("待办卡")).toBeNull();
-    const restoreBtn = screen.getByTestId("dock-restore-cards");
-    expect(restoreBtn).toHaveTextContent("显示卡片");
-
-    fireEvent.click(restoreBtn);
-    expect(await screen.findByText("待办卡")).toBeInTheDocument();
-  });
 
   it("切页时通过像素级 GPU 滑轨丝滑平移，首屏懒挂载、访问过即保活防快滚卡顿，动画结束释放 will-change", async () => {
     const { DesktopApp } = await import("../windows/DesktopApp");
@@ -452,26 +402,6 @@ describe("DesktopApp 视口翻页接线", () => {
     await vi.waitFor(() =>
       expect(screen.getByTestId("page-dot-1")).toHaveAttribute("aria-current", "page"),
     );
-  });
-
-  it.skip("页签直接展示各页卡片摘要，悬停可预览并一键直达卡片（TODO：等待页签卡片摘要与 page-preview-card-* 悬停预览功能合并后再启用）", async () => {
-    const { DesktopApp } = await import("../windows/DesktopApp");
-    const p0 = { ...oversizeCard, id: "p0", title: "Todo 待办", desktopLayout: { ...oversizeCard.desktopLayout, page: 0, xPct: 0.5 } };
-    const p1 = { ...oversizeCard, id: "p1", title: "邮箱聚合", desktopLayout: { ...oversizeCard.desktopLayout, page: 1, xPct: 0.5 } };
-    ipcMocks.loadCards.mockResolvedValue([organizerCard, p0, p1]);
-    render(<DesktopApp />);
-    await screen.findByText("Todo 待办");
-    await openPageList();
-
-    // 页签不再只是盲点，直接显示该页卡片名称摘要
-    expect(screen.getByTestId("page-dot-0")).toHaveTextContent("Todo");
-    expect(screen.getByTestId("page-dot-1")).toHaveTextContent("邮箱聚合");
-
-    // 悬停第 2 页页签弹出卡片列表气泡，点击卡片名直接切过去
-    fireEvent.mouseEnter(screen.getByTestId("page-dot-1"));
-    const jumpCardBtn = await screen.findByTestId("page-preview-card-p1");
-    fireEvent.click(jumpCardBtn);
-    expect(await screen.findByText("邮箱聚合")).toBeInTheDocument();
   });
 
   it("右栏智能滚轮：标题栏与无溢出卡片内容区直接滚轮翻页，长列表卡片不抢滚轮，空白桌面事件仅右栏生效", async () => {
