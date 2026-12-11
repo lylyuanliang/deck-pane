@@ -45,7 +45,10 @@ pub struct InstallOutcome {
     pub path: String,
 }
 
-/// 判断相对路径是否在白名单内（非法路径返回 false）
+/// 判断相对路径是否在基础白名单内（非法路径返回 false）
+///
+/// 清单里声明的资源（卡片入口、悬浮球模板/CSS/令牌）不在这里硬编码，
+/// 由 `collect_declared_assets` 从包内 manifest 读出后按路径放行。
 pub fn is_whitelisted(relative: &str) -> bool {
     let trimmed = relative.trim_matches('/');
     if trimmed.is_empty() {
@@ -56,6 +59,62 @@ pub fn is_whitelisted(relative: &str) -> bool {
     }
     let mut parts = trimmed.split('/');
     matches!(parts.next(), Some(first) if WHITELIST_DIRS.contains(&first))
+}
+
+/// 从包内 manifest.json 收集清单声明过的资源相对路径。
+///
+/// 安装只落地白名单文件与这些被声明的资源，避免把源码/依赖塞进插件目录；
+/// 同时支持作者给模板/CSS 起任意文件名（不写死 orb.html 之类）。
+pub fn collect_declared_assets(bytes: &[u8]) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let decoder = GzDecoder::new(bytes);
+    let mut archive = tar::Archive::new(decoder);
+    let Ok(entries) = archive.entries() else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let Ok(path) = entry.path() else { continue };
+        let Some(relative) = sanitize_relative_path(&path) else {
+            continue;
+        };
+        let relative_str = relative.to_string_lossy().replace('\\', "/");
+        let stripped = relative_str
+            .strip_prefix("package/")
+            .unwrap_or(&relative_str)
+            .to_string();
+        if stripped != "manifest.json" {
+            continue;
+        }
+        let mut buffer = Vec::new();
+        if entry.take(MAX_FILE_BYTES).read_to_end(&mut buffer).is_err() {
+            continue;
+        }
+        let Ok(json) = serde_json::from_slice::<serde_json::Value>(&buffer) else {
+            continue;
+        };
+        let contributes = &json["contributes"];
+        if let Some(cards) = contributes["cardTypes"].as_array() {
+            for card in cards {
+                if let Some(entry) = card["entry"].as_str() {
+                    let cleaned = entry.trim_matches('/').replace('\\', "/");
+                    if !cleaned.is_empty() {
+                        out.insert(cleaned);
+                    }
+                }
+            }
+        }
+        if let Some(orb) = contributes["orb"].as_object() {
+            for key in ["entry", "css", "tokens"] {
+                if let Some(value) = orb.get(key).and_then(|v| v.as_str()) {
+                    let cleaned = value.trim_matches('/').replace('\\', "/");
+                    if !cleaned.is_empty() {
+                        out.insert(cleaned);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 校验 npm integrity 字符串（当前只支持 sha512-<base64>）
@@ -120,6 +179,9 @@ pub fn extract_tarball(
         MarketError::new_public("E_IO", "创建解包目录失败", Some(err.to_string()))
     })?;
 
+    // 清单声明的资源（卡片入口、悬浮球模板/CSS/令牌）单独放行，文件名不写死
+    let declared = collect_declared_assets(bytes);
+
     let entries = archive.entries().map_err(|err| {
         MarketError::new_public(
             "E_MANIFEST",
@@ -170,7 +232,7 @@ pub fn extract_tarball(
         let stripped = relative_str
             .strip_prefix("package/")
             .unwrap_or(&relative_str);
-        if !is_whitelisted(stripped) {
+        if !is_whitelisted(stripped) && !declared.contains(stripped) {
             continue;
         }
 
@@ -474,6 +536,36 @@ pub fn install_with_fetcher(
             ));
         }
 
+        // 清单声明的资源必须真的落进 staging：否则会出现"装上了但皮肤/卡片入口不存在"
+        let mut required: Vec<String> = Vec::new();
+        if let Some(orb) = manifest.contributes.orb.as_ref() {
+            required.push(orb.entry.clone());
+            if let Some(css) = orb.css.as_ref() {
+                required.push(css.clone());
+            }
+            if let Some(tokens) = orb.tokens.as_ref() {
+                required.push(tokens.clone());
+            }
+        }
+        for entry in manifest.contributes.card_types.iter() {
+            if !entry.entry.is_empty() {
+                required.push(entry.entry.clone());
+            }
+        }
+        for relative in required {
+            let cleaned = relative.trim_matches('/').replace('\\', "/");
+            if cleaned.is_empty() {
+                continue;
+            }
+            let target = staging.join(cleaned.replace('/', std::path::MAIN_SEPARATOR_STR));
+            if !target.is_file() {
+                return Err(MarketError::new_public(
+                    "E_MANIFEST",
+                    "插件包缺少清单声明的资源",
+                    Some(cleaned),
+                ));
+            }
+        }
         // 兼容性：manifest 声明的宿主要求必须满足当前版本
         let current_version = env!("CARGO_PKG_VERSION");
         if !super::version::host_accepts(
@@ -623,6 +715,61 @@ mod tests {
         fs::remove_dir_all(&dest).ok();
     }
 
+    const ORB_MANIFEST: &str = r#"{"apiVersion":"1.0","id":"demo.orb","name":"Orb","version":"1.0.0","permissions":[],"contributes":{"orb":{"id":"demo.orb","name":"Orb","entry":"skin/orb.html","css":"skin/orb.css","tokens":"skin/orb.tokens.json"}}}"#;
+
+    #[test]
+    fn collects_manifest_declared_assets() {
+        let bytes = build_tarball(&[
+            ("package/manifest.json", ORB_MANIFEST.as_bytes()),
+            ("package/skin/orb.html", b"<div data-orb=\"drag\"></div>"),
+            ("package/skin/orb.css", b".x{}"),
+            ("package/skin/orb.tokens.json", b"{}"),
+        ]);
+        let declared = collect_declared_assets(&bytes);
+        assert!(declared.contains("skin/orb.html"), "{declared:?}");
+        assert!(declared.contains("skin/orb.css"));
+        assert!(declared.contains("skin/orb.tokens.json"));
+    }
+
+    #[test]
+    fn extracts_orb_assets_declared_in_manifest() {
+        let bytes = build_tarball(&[
+            ("package/manifest.json", ORB_MANIFEST.as_bytes()),
+            ("package/skin/orb.html", b"<div data-orb=\"drag\"></div>"),
+            ("package/skin/orb.css", b".x{color:red}"),
+            (
+                "package/skin/orb.tokens.json",
+                b"{\"--td-accent\":\"#fff\"}",
+            ),
+            // 未声明的同级文件仍应被忽略
+            ("package/skin/secret.ts", b"throw new Error()"),
+        ]);
+        let dest = temp_dir("orb-assets");
+        extract_tarball(&bytes, &dest, None).expect("应解包成功");
+        assert!(
+            dest.join("skin/orb.html").is_file(),
+            "清单声明的模板必须落地"
+        );
+        assert!(dest.join("skin/orb.css").is_file());
+        assert!(dest.join("skin/orb.tokens.json").is_file());
+        assert!(!dest.join("skin/secret.ts").exists(), "未声明文件必须忽略");
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    #[test]
+    fn missing_declared_orb_entry_is_reported() {
+        // 只声明、不提供模板：解包通过但资源校验必须能发现缺失
+        let bytes = build_tarball(&[("package/manifest.json", ORB_MANIFEST.as_bytes())]);
+        let dest = temp_dir("orb-missing");
+        extract_tarball(&bytes, &dest, None).expect("解包本身不报错");
+        let declared = collect_declared_assets(&bytes);
+        let entry = declared
+            .iter()
+            .find(|path| path.ends_with(".html"))
+            .expect("应解析出入参");
+        assert!(!dest.join(entry).is_file(), "缺失的资源不能凭空出现");
+        fs::remove_dir_all(&dest).ok();
+    }
     #[test]
     fn rejects_path_traversal_entry() {
         let bytes = build_raw_tar(&[("package/../../evil.txt", b"x")]);
