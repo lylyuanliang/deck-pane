@@ -254,6 +254,18 @@
   gap: 5px;
   overflow: hidden;
 }
+/* 真实布局缩略图：保持与密度示意同样的外框，内部交给 SVG 等比缩放 */
+.fs-preview.fs-preview--live {
+  display: block;
+  padding: 4px;
+}
+
+.fs-preview--live svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
 .fs-preview__block {
   border: 1px solid var(--td-card-border);
   border-radius: 4px;

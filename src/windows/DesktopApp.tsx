@@ -16,6 +16,8 @@ import {
 } from "../components/FloatingRadialStack";
 
 import { FloatingStack } from "../components/FloatingStack";
+import { pageThumbnails } from "../shared/pageThumbs";
+import type { PageThumb } from "../shared/pageThumbs";
 
 import type { PageSummary } from "../components/PageDots";
 
@@ -1605,6 +1607,29 @@ export function DesktopApp() {
     () => pageSummaries.map((item) => item.cards.length),
     [pageSummaries],
   );
+  // 堆叠面板的真实布局缩略图：与 pageCardCounts 同序，坐标系 100×62（与 FloatingStack.css 的 .fs-preview 比例一致）
+  const stackPageThumbs = useMemo<PageThumb[]>(() => {
+    const usableW = Math.max(240, pageWidthPx);
+    const usableH = Math.max(200, viewportHeight - PAGE_BAR_RESERVE_PX);
+    const rectsByPage = Array.from({ length: pagedLayout.pageCount }, (_, pIdx) =>
+      pagedCards
+        .filter((card) => pageIndexOf(card) === pIdx)
+        .map((card) => ({
+          x: (inPageXOf(card) / usableW) * 100,
+          y: ((card.desktopLayout.canvasY ?? card.desktopLayout.yPct * viewportHeight) / usableH) * 100,
+          width: (card.desktopLayout.width / usableW) * 100,
+          height: (card.desktopLayout.height / usableH) * 100,
+        })),
+    );
+    return pageThumbnails(rectsByPage, { width: 100, height: 62, padding: 4 });
+  }, [
+    pagedLayout.pageCount,
+    pagedCards,
+    pageIndexOf,
+    inPageXOf,
+    pageWidthPx,
+    viewportHeight,
+  ]);
   // 迷你几何缩略图（纯坐标归一化，零截图、零额外 DOM 挂载）
   const radialPagePreviews = useMemo<RadialPagePreview[]>(() => {
     const usableW = Math.max(240, pageWidthPx);
@@ -1920,6 +1945,7 @@ export function DesktopApp() {
           pageCount={pagedLayout.pageCount}
           explicitPages={explicitPages}
           pageCardCounts={pageCardCounts}
+          pageThumbs={stackPageThumbs}
           canRemoveCurrentPage={canRemoveCurrentPage}
           allCardsHidden={allCardsHidden}
           onMove={handleOrbMove}

@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { MAX_DESKTOP_PAGES } from "../shared/pagination";
+import type { PageThumb } from "../shared/pageThumbs";
 import "./FloatingStack.css";
 
 interface Props {
@@ -11,6 +12,8 @@ interface Props {
   pageCount: number;
   explicitPages: number;
   pageCardCounts: number[];
+  /** 每页的布局缩略图（与 pageCardCounts 同序），缺省时退回密度示意 */
+  pageThumbs?: PageThumb[];
   canRemoveCurrentPage: boolean;
   allCardsHidden?: boolean;
 
@@ -56,8 +59,46 @@ function readPageNames(): Record<number, string> {
   }
 }
 
-function PageMiniature({ cardCount }: { cardCount: number }) {
-  // 仅作页面内容密度示意，不伪装成真实桌面截图，零内存与零重排开销
+/** 缩略图坐标系：与 CSS 中的 .fs-preview 保持同一比例，纯矢量不随窗口缩放失真 */
+const PREVIEW_VIEWBOX_WIDTH = 100;
+const PREVIEW_VIEWBOX_HEIGHT = 62;
+
+function PageMiniature({
+  cardCount,
+  thumb,
+}: {
+  cardCount: number;
+  thumb?: PageThumb;
+}) {
+  // 有真实布局数据时画等比缩略图；没有就退回"密度示意"，避免面板在无数据时空白
+  if (thumb && !thumb.empty) {
+    return (
+      <div className="fs-preview fs-preview--live" aria-hidden="true">
+        <svg
+          viewBox={`0 0 ${PREVIEW_VIEWBOX_WIDTH} ${PREVIEW_VIEWBOX_HEIGHT}`}
+          preserveAspectRatio="xMidYMid meet"
+          role="presentation"
+        >
+          {thumb.rects.map((rect, index) => (
+            <rect
+              key={index}
+              x={rect.x}
+              y={rect.y}
+              width={rect.width}
+              height={rect.height}
+              rx={1.5}
+              fill="var(--td-accent)"
+              fillOpacity={0.2}
+              stroke="var(--td-accent)"
+              strokeOpacity={0.45}
+              strokeWidth={0.5}
+            />
+          ))}
+        </svg>
+      </div>
+    );
+  }
+
   const blocks = Array.from(
     { length: Math.max(1, Math.min(cardCount, 6)) },
     (_, i) => i,
@@ -81,6 +122,7 @@ export function FloatingStack({
   pageCount,
   explicitPages,
   pageCardCounts,
+  pageThumbs,
   canRemoveCurrentPage,
   allCardsHidden = false,
   onMove,
@@ -360,7 +402,7 @@ export function FloatingStack({
                   <b>{String(safePage + 1).padStart(2, "0")}</b>
                   <span className="fs-current-mark">✓ 当前</span>
                 </div>
-                <PageMiniature cardCount={currentCount} />
+                <PageMiniature cardCount={currentCount} thumb={pageThumbs?.[safePage]} />
                 {editingPage === safePage ? (
                   <input
                     autoFocus
@@ -396,7 +438,7 @@ export function FloatingStack({
                       <span className="fs-auto-mark">自动</span>
                     )}
                   </div>
-                  <PageMiniature cardCount={nextCount} />
+                  <PageMiniature cardCount={nextCount} thumb={pageThumbs?.[nextPage]} />
                   <strong className="fs-page-card__name">{nextName}</strong>
                 </button>
               )}
