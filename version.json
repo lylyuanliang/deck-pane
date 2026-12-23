@@ -1,28 +1,12 @@
 {
   "name": "Deck Pane",
-  "version": "2.2.0",
-  "tag": "v2.2.0",
+  "version": "2.2.1",
+  "tag": "v2.2.1",
   "notes": [
-    "AI 助手一期（架构与对话卡片）：新增 builtin.ai 内置对话卡片（默认开启，含老用户一次性自动迁移）、DPAPI 加密密钥存储、OpenAI 兼容 / Anthropic / Gemini / Ollama 四协议流式代理与模型列表自动拉取、风险确认闸门、动态敏感数据 AI 授权矩阵（vault 永久硬隔离）及全局悬浮 Command Bar（Ctrl+Alt+Space）",
-    "AI 助手二期与多模态：新增长期偏好记忆（ai_memories）、自定义与内置快捷指令模板（ai_presets）、会话关键词搜索与行内重命名、@卡片 主动引用上下文、事件驱动自动化规则（动态 emit 事件选择器与防自激冷却），以及位图图片附件上传/粘贴/拖拽多模态对话",
-    "AI 助手三期：新增桌面主题与布局级自然语言控制工具（deck_list_themes / deck_set_theme / deck_set_appearance / deck_set_card_visibility）、基于既有回环网关的内置轻量 MCP Server（/v1/mcp，支持一键直写剪贴板复制完整配置）、剪贴板图片（tdclip）多模态识图转待办、全局划词唤起 AI（Ctrl+Alt+A）及浏览器原生语音输入",
-    "设置中心「网关与总线」与「存储与缓存」：将本地回环网关与卡片总线能力目录从「提醒」拆出为独立一级页签，补全 /v1/health、/v1/capabilities、/v1/call、/v1/events、/v1/mcp 全量路由说明并统一占位符；新增存储用量扫描、缓存分类清理、SQLite VACUUM 整理与启动后台轻量维护",
-    "插件生态与开发体验（PR #17 合并与修复）：移除内置原生剪贴板卡片并支持开发态本地插件调试目录只读挂载；新增专用 open_http_url 安全跳转命令、tdclip.localhost 缩略图协议放行、大图灯箱 Esc 关闭、剪贴板动态配额持久化，以及 AI 卡片原生渲染、无损全屏展开与机械轮转舞台通用模态驻留保护"
+    "安装包体积大幅瘦身：将机械卡栈启用图转为像素级无损 WebP、封存变体图与整理壁纸转为高质量 WebP、清理无引用资源；Windows 端移除 tauri-plugin-updater 的 zip 依赖并启用 Release fat LTO / opt-level=\"z\"，NSIS 安装包由 12.30 MiB 降至 6.13 MiB（降幅约 50%）",
+    "Todo 周期提醒支持编辑标题与规则：⋯ 菜单「编辑规则」升级为「编辑」，支持同时修改标题与规则并新增双击标题入口，切换条目时正确重新回填",
+    "插件管理「已安装」分类展示：拆分为默认展开的「扩展插件」与默认折叠的「应用自带」（含随应用分发的预置插件与只读核心卡片），统一「随笔速记」命名并移除过期「与剪贴板」文案",
+    "网关与弹窗体验修复：自动迁移历史关闭的网关开关为常开、补齐 MCP 复制操作内联反馈提示，以及将权限升级确认提示改为居中模态弹窗并替换硬编码文字色"
   ],
-  "artifacts": [
-    {
-      "name": "DeckPane-v2.2.0-windows-x64-portable.zip",
-      "platform": "Windows x64 绿色便携版（解压即用）",
-      "sha256": "0a8ffabd4b3baf33cdea12c8f8a64ff022abcad25f1d73d11fd585d50bbf001c",
-      "size": 14640959,
-      "sizeText": "13.96 MiB"
-    },
-    {
-      "name": "DeckPane-v2.2.0-windows-x64-setup.exe",
-      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
-      "sha256": "7bca501fdfa49d2f62ea4c2a0cb256372c9b87f5ca2c9d484b5e3466af1bd357",
-      "size": 12924304,
-      "sizeText": "12.33 MiB"
-    }
-  ]
+  "artifacts": []
 }
