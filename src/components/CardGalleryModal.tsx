@@ -124,7 +124,7 @@ export function CardGalleryModal({
             <div className="min-w-0">
               <div className="text-xs font-semibold">推荐初始卡片组</div>
               <div className="text-[0.625rem] text-[var(--td-text-muted)]">
-                开发工具、桌面整理、随笔速记、Todo 与剪贴板（14px 非等高紧凑排布）
+                开发工具、桌面整理、随笔速记与 Todo（14px 非等高紧凑排布）
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">

@@ -319,6 +319,9 @@ describe("卡片消息总线公共规范前端能力", () => {
         onUninstall={() => undefined}
       />,
     );
+    // 默认折叠「应用自带」时不渲染内置插件行；展开后可见总线徽章
+    expect(screen.queryByTestId("bus-badge")).toBeNull();
+    fireEvent.click(screen.getByTestId("plugin-group-builtin-toggle"));
     expect(screen.getAllByTestId("bus-badge")).toHaveLength(1);
     unmountInstalled();
 

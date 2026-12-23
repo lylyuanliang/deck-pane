@@ -43,8 +43,8 @@ export const CORE_CARD_TEMPLATES: BuiltinCardTemplate[] = [
   },
   {
     kind: "notes",
-    title: "Markdown 随笔",
-    desc: "支持回车快速记录、FTS5 检索与弹窗编辑",
+    title: "随笔速记",
+    desc: "支持 Markdown、回车快速记录、FTS5 检索与弹窗编辑",
     icon: "📝",
     defaultSize: { width: 320, height: 320 },
   },

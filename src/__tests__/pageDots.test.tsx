@@ -956,7 +956,7 @@ describe("DesktopApp 视口翻页接线", () => {
     expect(await screen.findByText("系统资源监控")).toBeInTheDocument();
     ipcMocks.saveCards.mockClear();
 
-    // 通过悬浮球打开卡片画廊并添加「Markdown 随笔」
+    // 通过悬浮球打开卡片画廊并添加「随笔速记」
     fireEvent.mouseEnter(screen.getByTestId("floating-orb"));
     fireEvent.click(await screen.findByTestId("orb-action-new-card"));
     fireEvent.click(await screen.findByTestId("gallery-core-notes"));
@@ -984,7 +984,7 @@ describe("DesktopApp 视口翻页接线", () => {
     expect(overlaps).toBe(false);
 
     // 应直接渲染在分页层第 2 页中，而非左栏固定区
-    const createdTitle = await screen.findByText("Markdown 随笔");
+    const createdTitle = await screen.findByText("随笔速记");
     expect(
       createdTitle.closest('[data-testid="desktop-paged-layer"]'),
     ).not.toBeNull();
