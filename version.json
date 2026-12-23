@@ -8,5 +8,20 @@
     "插件管理「已安装」分类展示：拆分为默认展开的「扩展插件」与默认折叠的「应用自带」（含随应用分发的预置插件与只读核心卡片），统一「随笔速记」命名并移除过期「与剪贴板」文案",
     "网关与弹窗体验修复：自动迁移历史关闭的网关开关为常开、补齐 MCP 复制操作内联反馈提示，以及将权限升级确认提示改为居中模态弹窗并替换硬编码文字色"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v2.2.1-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "c3a5004bcb4d6174b6e5499d3216725a6ac7246532d3fb358420b8cc025c333b",
+      "size": 7706626,
+      "sizeText": "7.35 MiB"
+    },
+    {
+      "name": "DeckPane-v2.2.1-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "ecbfa60f8483068b7321a86dc023a1fd51353a309e2fb3f8baa4b446bab5b822",
+      "size": 6439698,
+      "sizeText": "6.14 MiB"
+    }
+  ]
 }
