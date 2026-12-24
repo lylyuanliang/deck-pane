@@ -8,5 +8,20 @@
     "AI 稳定性与总线防环：修复中断/悬空工具调用导致的协议错误与空白流式气泡；消息总线自动化新增因果深度、根事件动作预算与规则去重，避免事件与自动化互相触发形成死循环",
     "本地构建脚本修复：build_local.ps1 的 -StopRunningApp 只停止当前仓库构建产物进程，不再误关安装版 Deck Pane；恢复 UTF-8 BOM 以兼容 Windows PowerShell 5.1"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v2.3.0-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "96c8b89a28eafb6cf632273a79410bdf2f9041aa2d87f4f1c803358eedf00380",
+      "size": 8072973,
+      "sizeText": "7.70 MiB"
+    },
+    {
+      "name": "DeckPane-v2.3.0-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "ccd60c188e7a99c717b5c03cf2814242d4eac2792f447ea88e4fde74b018a137",
+      "size": 6706326,
+      "sizeText": "6.40 MiB"
+    }
+  ]
 }
