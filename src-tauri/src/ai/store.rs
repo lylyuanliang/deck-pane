@@ -5,12 +5,14 @@ use crate::ai::types::AiModelInfo;
 use crate::ai::types::AiProviderConfig;
 use crate::ai::types::AiProviderKind;
 use crate::ai::types::AiSession;
+use crate::ai::types::AiToolCallRecord;
 use rusqlite::params;
 use rusqlite::types::Type;
 use rusqlite::Connection;
 use rusqlite::OptionalExtension;
 use rusqlite::Row;
 use rusqlite::TransactionBehavior;
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -462,6 +464,165 @@ impl AiStore {
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|e| format!("读取会话消息记录失败：{e}"))
     }
+
+    /// 修复因应用崩溃/强退造成的历史悬空 `tool_calls`：
+    /// 在对应 assistant 消息后补入说明“工具调用被中断”的 tool 消息，并重排该会话的 seq。
+    /// 返回补入的 tool 消息数量；重复调用幂等返回 0。
+    pub fn repair_interrupted_tool_calls(&self, session_id: &str) -> Result<usize, String> {
+        let session = self
+            .get_session(session_id)?
+            .ok_or_else(|| "会话不存在或已被删除".to_string())?;
+        let messages = self.list_messages(session_id)?;
+        let (repaired, inserted) = repaired_tool_call_sequence(&messages);
+        if inserted == 0 {
+            return Ok(0);
+        }
+
+        let old_seqs: std::collections::HashMap<String, i64> = messages
+            .iter()
+            .map(|message| (message.id.clone(), message.seq))
+            .collect();
+        let new_summary_upto = if session.summary_upto_seq > 0 {
+            let mut upto = 0i64;
+            for (index, message) in repaired.iter().enumerate() {
+                if let Some(old_seq) = old_seqs.get(&message.id) {
+                    if *old_seq > session.summary_upto_seq {
+                        break;
+                    }
+                }
+                upto = (index + 1) as i64;
+            }
+            upto
+        } else {
+            0
+        };
+
+        let mut conn = self.open_conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("开启工具历史修复事务失败：{e}"))?;
+        tx.execute(
+            "UPDATE ai_messages SET seq = seq + 1000000 WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(|e| format!("暂存会话消息序号失败：{e}"))?;
+        for (index, message) in repaired.iter().enumerate() {
+            let new_seq = (index + 1) as i64;
+            if old_seqs.contains_key(&message.id) {
+                tx.execute(
+                    "UPDATE ai_messages SET seq = ?1 WHERE session_id = ?2 AND id = ?3",
+                    params![new_seq, session_id, &message.id],
+                )
+                .map_err(|e| format!("重排会话消息序号失败：{e}"))?;
+            } else {
+                let token_est = i64::try_from(message.token_est).unwrap_or(0);
+                tx.execute(
+                    "INSERT INTO ai_messages (
+                        id, session_id, seq, role, content, tool_calls_json,
+                        tool_call_id, token_est, created_at, attachments_json
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        &message.id,
+                        session_id,
+                        new_seq,
+                        &message.role,
+                        &message.content,
+                        &message.tool_calls_json,
+                        &message.tool_call_id,
+                        token_est,
+                        message.created_at,
+                        &message.attachments_json,
+                    ],
+                )
+                .map_err(|e| format!("补入被中断工具结果失败：{e}"))?;
+            }
+        }
+        if new_summary_upto != session.summary_upto_seq {
+            tx.execute(
+                "UPDATE ai_sessions SET summary_upto_seq = ?1 WHERE id = ?2",
+                params![new_summary_upto, session_id],
+            )
+            .map_err(|e| format!("更新摘要覆盖序号失败：{e}"))?;
+        }
+        tx.commit()
+            .map_err(|e| format!("提交工具历史修复事务失败：{e}"))?;
+        Ok(inserted)
+    }
+}
+
+fn repaired_tool_call_message(parent: &AiMessage, call_id: &str) -> AiMessage {
+    let content = serde_json::json!({
+        "ok": false,
+        "error": crate::ai::types::INTERRUPTED_TOOL_MSG,
+    })
+    .to_string();
+    let token_est = crate::ai::context::estimate_tokens(&content);
+    AiMessage {
+        id: format!("msg-repair-{}-{}", parent.id, call_id),
+        session_id: parent.session_id.clone(),
+        seq: 0,
+        role: "tool".to_string(),
+        content,
+        tool_calls_json: None,
+        tool_call_id: Some(call_id.to_string()),
+        token_est,
+        created_at: parent.created_at,
+        attachments_json: None,
+    }
+}
+
+/// 生成在悬空 assistant tool_calls 后补齐中断 tool 结果的顺序副本（不修改原切片）
+fn repaired_tool_call_sequence(messages: &[AiMessage]) -> (Vec<AiMessage>, usize) {
+    let mut out = Vec::with_capacity(messages.len());
+    let mut inserted = 0usize;
+    let mut index = 0usize;
+    while index < messages.len() {
+        let message = &messages[index];
+        out.push(message.clone());
+        if message.role != "assistant" {
+            index += 1;
+            continue;
+        }
+        let calls = message
+            .tool_calls_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Vec<AiToolCallRecord>>(raw).ok())
+            .unwrap_or_default();
+        if calls.is_empty() {
+            index += 1;
+            continue;
+        }
+        let mut expected: Vec<String> = Vec::new();
+        for call in calls {
+            if !call.call_id.is_empty() && !expected.contains(&call.call_id) {
+                expected.push(call.call_id);
+            }
+        }
+        let mut next = index + 1;
+        let mut provided: HashSet<String> = HashSet::new();
+        while next < messages.len() && messages[next].role == "tool" {
+            if let Some(call_id) = messages[next].tool_call_id.as_deref() {
+                if !call_id.is_empty() {
+                    provided.insert(call_id.to_string());
+                }
+            }
+            out.push(messages[next].clone());
+            next += 1;
+        }
+        for call_id in expected {
+            if provided.contains(&call_id) {
+                continue;
+            }
+            let synthetic = repaired_tool_call_message(message, &call_id);
+            if messages.iter().any(|existing| existing.id == synthetic.id) {
+                continue;
+            }
+            out.push(synthetic);
+            inserted += 1;
+        }
+        index = next;
+    }
+    (out, inserted)
 }
 
 /// 兼容老库：检查 `ai_messages` 表是否包含 `attachments_json` 列，缺失则自动补齐
@@ -774,6 +935,80 @@ mod tests {
             .collect();
         assert_eq!(remaining_ids, vec!["e4", "e3", "f1"]);
         assert!(store.list_messages("e1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn repair_interrupted_tool_calls_backfills_missing_results_and_renumbers_seq() {
+        let temp = TempDbDir::new("repair-tool-calls");
+        let store = temp.store();
+        store.create_session("s1", "修复会话", false, 1000).unwrap();
+        let calls = serde_json::to_string(&vec![
+            AiToolCallRecord {
+                call_id: "call-1".to_string(),
+                tool_name: "quick_commands__commands_run".to_string(),
+                type_id: "quick-commands".to_string(),
+                action: "commands.run".to_string(),
+                arguments_json: "{}".to_string(),
+            },
+            AiToolCallRecord {
+                call_id: "call-2".to_string(),
+                tool_name: "quick_commands__commands_run".to_string(),
+                type_id: "quick-commands".to_string(),
+                action: "commands.run".to_string(),
+                arguments_json: "{}".to_string(),
+            },
+        ])
+        .unwrap();
+        store
+            .append_message("u1", "s1", "user", "运行两个命令", None, None, 5, 1010)
+            .unwrap();
+        store
+            .append_message("a1", "s1", "assistant", "", Some(&calls), None, 8, 1020)
+            .unwrap();
+        store
+            .append_message(
+                "t1",
+                "s1",
+                "tool",
+                "{\"ok\":true}",
+                None,
+                Some("call-1"),
+                5,
+                1030,
+            )
+            .unwrap();
+        store
+            .append_message("u2", "s1", "user", "继续", None, None, 3, 1040)
+            .unwrap();
+        store
+            .update_session_summary("s1", "已有摘要", 3, 1050)
+            .unwrap();
+
+        assert_eq!(store.repair_interrupted_tool_calls("s1").unwrap(), 1);
+        let messages = store.list_messages("s1").unwrap();
+        let shape: Vec<(i64, &str, Option<&str>)> = messages
+            .iter()
+            .map(|m| (m.seq, m.role.as_str(), m.tool_call_id.as_deref()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (1, "user", None),
+                (2, "assistant", None),
+                (3, "tool", Some("call-1")),
+                (4, "tool", Some("call-2")),
+                (5, "user", None),
+            ]
+        );
+        assert_eq!(messages[2].content, "{\"ok\":true}");
+        assert!(messages[3].id.starts_with("msg-repair-a1-"));
+        assert!(messages[3].content.contains("中断"));
+        let session = store.get_session("s1").unwrap().unwrap();
+        assert_eq!(session.summary_upto_seq, 4, "摘要覆盖边界应随插入位置顺延");
+
+        // 重复修复必须幂等
+        assert_eq!(store.repair_interrupted_tool_calls("s1").unwrap(), 0);
+        assert_eq!(store.list_messages("s1").unwrap().len(), 5);
     }
 
     #[test]

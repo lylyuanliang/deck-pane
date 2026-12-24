@@ -34,6 +34,7 @@ import {
   aiCompactSession,
   aiCreateSession,
   aiDeleteSession,
+  aiGetActiveTurn,
   aiGetSessionMessages,
   aiGetSettings,
   aiHandoffNewSession,
@@ -48,6 +49,8 @@ import {
 } from "../shared/aiIpc";
 import type {
   AiConfirmRequest,
+  AiActiveToolInfo,
+  AiActiveTurnSnapshot,
   AiImageAttachment,
   AiMessage,
   AiProviderSummary,
@@ -60,6 +63,8 @@ import { useCardPreview } from "../shared/cardPreview";
 import { AiConfirmBar } from "./AiConfirmBar";
 import { AiMessageItem, buildDisplayEntries } from "./AiMessageItem";
 import type { ToolStepItem } from "./AiMessageItem";
+import { AiTurnStatus } from "./AiTurnStatus";
+import type { AiTurnPhase } from "./AiTurnStatus";
 
 /** 快捷预设指令文案 */
 const QUICK_PRESETS = [
@@ -79,6 +84,14 @@ interface StreamingState {
   sessionId: string;
   content: string;
   toolSteps: ToolStepItem[];
+  /** 当前回合所处阶段（用于明确区分等待模型 / 执行工具 / 生成回复） */
+  phase: AiTurnPhase;
+  /** 当前阶段开始时间（毫秒，用于显示等待时长） */
+  phaseStartedAt: number;
+  /** 当前正在执行的工具；没有则为 null */
+  activeTool: AiActiveToolInfo | null;
+  /** 本轮已完成工具调用数量 */
+  completedToolCount: number;
 }
 
 export interface AiChatCardProps {
@@ -159,7 +172,16 @@ function upsertStreamingStep(
   const base: StreamingState =
     prev && prev.requestId === requestId
       ? prev
-      : { requestId, sessionId, content: "", toolSteps: [] };
+      : {
+          requestId,
+          sessionId,
+          content: "",
+          toolSteps: [],
+          phase: "running_tool",
+          phaseStartedAt: Date.now(),
+          activeTool: null,
+          completedToolCount: 0,
+        };
   const exists = base.toolSteps.some((item) => item.callId === step.callId);
   const toolSteps = exists
     ? base.toolSteps.map((item) =>
@@ -167,6 +189,28 @@ function upsertStreamingStep(
       )
     : [...base.toolSteps, step];
   return { ...base, toolSteps };
+}
+
+/** 根据后端活跃回合快照恢复前端流式/等待状态（预览关闭重挂载后使用） */
+function streamingStateFromSnapshot(snapshot: AiActiveTurnSnapshot): StreamingState {
+  const phase: AiTurnPhase =
+    snapshot.phase === "streaming"
+      ? "streaming"
+      : snapshot.phase === "running_tool" || snapshot.phase === "waiting_confirm"
+        ? "running_tool"
+        : snapshot.completedToolCount > 0
+          ? "waiting_after_tools"
+          : "waiting_model";
+  return {
+    requestId: snapshot.requestId,
+    sessionId: snapshot.sessionId,
+    content: snapshot.phase === "streaming" ? snapshot.content : "",
+    toolSteps: [],
+    phase,
+    phaseStartedAt: snapshot.phaseStartedAt || snapshot.startedAt || Date.now(),
+    activeTool: snapshot.activeTool ?? null,
+    completedToolCount: snapshot.completedToolCount ?? 0,
+  };
 }
 
 /** 格式化错误信息 */
@@ -257,6 +301,8 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
 
   const activeSessionIdRef = useRef<string | null>(null);
   const streamingRef = useRef<StreamingState | null>(null);
+  /** 若当前 streaming 是从后端活跃回合快照恢复的，记录其 requestId（工具结果/结束时改走 DB 同步而非本地拼接） */
+  const restoredRequestRef = useRef<string | null>(null);
   const bottomAnchorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -282,6 +328,7 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
     setMessages([]);
     setLocalToolSteps({});
     setUsage(null);
+    restoredRequestRef.current = null;
     setStreaming(null);
   }, []);
 
@@ -291,12 +338,39 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
     return list;
   }, []);
 
-  const loadSessionMessages = useCallback(async (sessionId: string) => {
+  /** 仅同步消息列表（不改动当前流式/等待状态），供恢复态下工具完成或回合结束时刷新 DB 真值 */
+  const syncSessionMessages = useCallback(async (sessionId: string) => {
     const history = await aiGetSessionMessages(sessionId);
     if (activeSessionIdRef.current === sessionId) {
       setMessages(history);
-      setLocalToolSteps({});
-      setUsage(null);
+    }
+  }, []);
+
+  const loadSessionMessages = useCallback(async (sessionId: string) => {
+    const [history, activeTurn] = await Promise.all([
+      aiGetSessionMessages(sessionId),
+      aiGetActiveTurn(sessionId).catch(() => null),
+    ]);
+    if (activeSessionIdRef.current !== sessionId) {
+      return;
+    }
+    setMessages(history);
+    setLocalToolSteps({});
+    setUsage(null);
+    restoredRequestRef.current = null;
+    if (activeTurn) {
+      restoredRequestRef.current = activeTurn.requestId;
+      setStreaming(streamingStateFromSnapshot(activeTurn));
+      if (activeTurn.pendingConfirm) {
+        const pending = activeTurn.pendingConfirm;
+        setPendingConfirms((prev) =>
+          prev.some((item) => item.confirmId === pending.confirmId)
+            ? prev
+            : [...prev, pending],
+        );
+      }
+    } else {
+      setStreaming(null);
     }
   }, []);
 
@@ -322,9 +396,8 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
         if (pendingId) {
           activeSessionIdRef.current = pendingId;
           setActiveSessionId(pendingId);
-          const history = await aiGetSessionMessages(pendingId);
           if (!cancelled) {
-            setMessages(history);
+            await loadSessionMessages(pendingId);
           }
         } else if (
           latest &&
@@ -336,9 +409,8 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
         ) {
           activeSessionIdRef.current = latest.id;
           setActiveSessionId(latest.id);
-          const history = await aiGetSessionMessages(latest.id);
           if (!cancelled) {
-            setMessages(history);
+            await loadSessionMessages(latest.id);
           }
         } else {
           resetActiveView(null);
@@ -356,7 +428,7 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
     return () => {
       cancelled = true;
     };
-  }, [isReadOnlyPreview, resetActiveView]);
+  }, [isReadOnlyPreview, loadSessionMessages, resetActiveView]);
 
   /** 订阅 AI 流式输出、人工确认与跨窗口打开会话事件 */
   useEffect(() => {
@@ -412,48 +484,118 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
           if (!matchesSession) {
             return;
           }
-          setStreaming((prev) =>
-            !prev || prev.requestId !== event.requestId
-              ? {
-                  requestId: event.requestId,
-                  sessionId: event.sessionId,
-                  content: event.delta,
-                  toolSteps: [],
-                }
-              : { ...prev, content: prev.content + event.delta },
-          );
+          setStreaming((prev) => {
+            const now = Date.now();
+            if (!prev || prev.requestId !== event.requestId) {
+              return {
+                requestId: event.requestId,
+                sessionId: event.sessionId,
+                content: event.delta,
+                toolSteps: [],
+                phase: "streaming",
+                phaseStartedAt: now,
+                activeTool: null,
+                completedToolCount: 0,
+              };
+            }
+            const enteringStreaming = prev.phase !== "streaming";
+            return {
+              ...prev,
+              content: prev.content + event.delta,
+              phase: "streaming",
+              phaseStartedAt: enteringStreaming ? now : prev.phaseStartedAt,
+              activeTool: null,
+            };
+          });
           break;
         case "toolStart":
           if (matchesSession) {
-            setStreaming((prev) =>
-              upsertStreamingStep(prev, event.requestId, event.sessionId, {
-                callId: event.callId,
-                typeId: event.typeId,
-                action: event.action,
-              }),
-            );
+            const restored = restoredRequestRef.current === event.requestId;
+            const now = Date.now();
+            const activeTool: AiActiveToolInfo = {
+              callId: event.callId,
+              typeId: event.typeId,
+              action: event.action,
+              startedAt: now,
+            };
+            setStreaming((prev) => {
+              const base =
+                restored && (!prev || prev.requestId !== event.requestId)
+                  ? {
+                      requestId: event.requestId,
+                      sessionId: event.sessionId,
+                      content: "",
+                      toolSteps: [],
+                      phase: "running_tool" as AiTurnPhase,
+                      phaseStartedAt: now,
+                      activeTool: null,
+                      completedToolCount: 0,
+                    }
+                  : restored
+                    ? prev
+                    : upsertStreamingStep(prev, event.requestId, event.sessionId, {
+                        callId: event.callId,
+                        typeId: event.typeId,
+                        action: event.action,
+                      });
+              return {
+                ...(base as StreamingState),
+                phase: "running_tool",
+                phaseStartedAt: now,
+                activeTool,
+              };
+            });
+            if (restored) {
+              void syncSessionMessages(event.sessionId);
+            }
           }
           break;
         case "toolResult":
           if (matchesSession) {
-            setStreaming((prev) =>
-              upsertStreamingStep(prev, event.requestId, event.sessionId, {
-                callId: event.callId,
-                typeId: event.typeId,
-                action: event.action,
-                ok: event.ok,
-                summary: event.summary,
-              }),
-            );
+            const restored = restoredRequestRef.current === event.requestId;
+            const now = Date.now();
+            setStreaming((prev) => {
+              const existing =
+                prev && prev.requestId === event.requestId ? prev : null;
+              const base = restored
+                ? (existing ?? {
+                    requestId: event.requestId,
+                    sessionId: event.sessionId,
+                    content: "",
+                    toolSteps: [],
+                    phase: "waiting_after_tools" as AiTurnPhase,
+                    phaseStartedAt: now,
+                    activeTool: null,
+                    completedToolCount: 0,
+                  })
+                : upsertStreamingStep(prev, event.requestId, event.sessionId, {
+                    callId: event.callId,
+                    typeId: event.typeId,
+                    action: event.action,
+                    ok: event.ok,
+                    summary: event.summary,
+                  });
+              return {
+                ...base,
+                phase: "waiting_after_tools",
+                phaseStartedAt: now,
+                activeTool: null,
+                completedToolCount: (existing?.completedToolCount ?? 0) + 1,
+              };
+            });
+            if (restored) {
+              void syncSessionMessages(event.sessionId);
+            }
           }
           break;
         case "done": {
           const finished =
             currentStream?.requestId === event.requestId ? currentStream : null;
+          const restored = restoredRequestRef.current === event.requestId;
           setPendingConfirms((prev) =>
             prev.filter((item) => item.requestId !== event.requestId),
           );
-          if (finished && matchesSession) {
+          if (finished && matchesSession && !restored) {
             const finalMsg = makeAssistantMessage(
               event.messageId,
               event.sessionId,
@@ -468,6 +610,12 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
                 [finalMsg.id]: finished.toolSteps,
               }));
             }
+          } else if (event.sessionId === activeSessionIdRef.current) {
+            // 重挂载/错过流式内容的场景以数据库最终消息为准，避免只显示后半段文本
+            void syncSessionMessages(event.sessionId);
+          }
+          if (restored) {
+            restoredRequestRef.current = null;
           }
           if (!currentStream || currentStream.requestId === event.requestId) {
             setStreaming(null);
@@ -479,16 +627,26 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
           setPendingConfirms((prev) =>
             prev.filter((item) => item.requestId !== event.requestId),
           );
-          if (
-            currentStream?.requestId === event.requestId &&
-            currentStream.content.trim()
-          ) {
-            const partial = makeAssistantMessage(
-              `partial-${event.requestId}`,
-              event.sessionId,
-              currentStream.content,
-            );
-            setMessages((prev) => [...prev, partial]);
+          {
+            const restored = restoredRequestRef.current === event.requestId;
+            if (
+              !restored &&
+              currentStream?.requestId === event.requestId &&
+              currentStream.content.trim()
+            ) {
+              const partial = makeAssistantMessage(
+                `partial-${event.requestId}`,
+                event.sessionId,
+                currentStream.content,
+              );
+              setMessages((prev) => [...prev, partial]);
+            }
+            if (restored) {
+              restoredRequestRef.current = null;
+              if (event.sessionId === activeSessionIdRef.current) {
+                void syncSessionMessages(event.sessionId);
+              }
+            }
           }
           if (!currentStream || currentStream.requestId === event.requestId) {
             setStreaming(null);
@@ -505,6 +663,11 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
           prev.some((item) => item.confirmId === request.confirmId)
             ? prev
             : [...prev, request],
+        );
+        setStreaming((prev) =>
+          prev && prev.requestId === request.requestId
+            ? { ...prev, phaseStartedAt: Date.now() }
+            : prev,
         );
       }),
     );
@@ -527,7 +690,7 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
       disposed = true;
       unlisteners.forEach((fn) => fn());
     };
-  }, [isReadOnlyPreview, loadSessionMessages, refreshSessions]);
+  }, [isReadOnlyPreview, loadSessionMessages, refreshSessions, syncSessionMessages]);
 
   /** 消息更新时滚动至底部 */
   useEffect(() => {
@@ -663,7 +826,17 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
         ]);
 
         const requestId = createRequestId();
-        setStreaming({ requestId, sessionId, content: "", toolSteps: [] });
+        restoredRequestRef.current = null;
+        setStreaming({
+          requestId,
+          sessionId,
+          content: "",
+          toolSteps: [],
+          phase: "waiting_model",
+          phaseStartedAt: Date.now(),
+          activeTool: null,
+          completedToolCount: 0,
+        });
         await aiChatStream({
           requestId,
           sessionId,
@@ -831,6 +1004,20 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
   const controlsDisabled = isReadOnlyPreview || actionBusy;
   const hasProviders = providers.length > 0;
   const showPresets = hasProviders && displayEntries.length === 0 && !isStreaming;
+  const activeConfirmForTurn = Boolean(
+    streaming && visibleConfirms.some((item) => item.requestId === streaming.requestId),
+  );
+  const turnStatus: { phase: AiTurnPhase; since: number; activeTool: AiActiveToolInfo | null } | null =
+    streaming
+      ? {
+          phase: activeConfirmForTurn ? "waiting_confirm" : streaming.phase,
+          since:
+            !activeConfirmForTurn && streaming.phase === "running_tool" && streaming.activeTool
+              ? streaming.activeTool.startedAt
+              : streaming.phaseStartedAt,
+          activeTool: streaming.activeTool,
+        }
+      : null;
 
   const cardBody = (
     <div className="flex h-full min-h-0 flex-col gap-2 text-[var(--td-text-primary)]">
@@ -1008,7 +1195,7 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
             {displayEntries.map(({ message, toolSteps }) => (
               <AiMessageItem key={message.id} message={message} toolSteps={toolSteps} />
             ))}
-            {streaming && (
+            {streaming && (streaming.content.length > 0 || streaming.toolSteps.length > 0) && (
               <AiMessageItem
                 message={{
                   ...makeAssistantMessage(
@@ -1026,6 +1213,15 @@ export function AiChatCard({ onOpenSettings }: AiChatCardProps) {
           </div>
         )}
       </div>
+
+      {/* 回合等待/执行状态提示条：区分等待模型与执行脚本，并在重挂载后恢复 */}
+      {turnStatus && (
+        <AiTurnStatus
+          phase={turnStatus.phase}
+          since={turnStatus.since}
+          activeTool={turnStatus.activeTool}
+        />
+      )}
 
       {/* 内嵌人工确认条 */}
       {visibleConfirms.length > 0 && (

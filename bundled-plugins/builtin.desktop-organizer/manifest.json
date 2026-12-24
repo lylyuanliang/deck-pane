@@ -14,6 +14,7 @@
         "description": "自动归类桌面快捷方式与文件，并支持隐藏系统桌面图标",
         "entry": "dist/index.html",
         "defaultSize": { "width": 304, "height": 288 },
+        "sync": { "syncable": true, "defaultEnabled": false },
         "configSchema": {
           "hideSystemIcons": {
             "type": "boolean",

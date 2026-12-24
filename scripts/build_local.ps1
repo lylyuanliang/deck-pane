@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Deck Pane 本地 Windows 构建脚本（兼容 PowerShell 5.1 与 PowerShell 7+）
 
@@ -21,7 +21,7 @@ Tauri 生产构建（NSIS 安装包 + 绿色便携 ZIP + 独立 EXE）及 SHA256
 
 .EXAMPLE
 .\scripts\build_local.ps1 -CleanRelease -StopRunningApp
-先清理 release 缓存、dist-dev 历史产物并关闭正在运行的旧版 deck-pane 进程，再完整重编构建。
+先清理 release 缓存、dist-dev 历史产物，并仅关闭当前仓库构建产物目录（src-tauri\target / dist-dev / dist-release）中运行的 deck-pane 进程（不会关闭安装版），再完整重编构建。
 #>
 
 [CmdletBinding()]
@@ -79,6 +79,61 @@ function Write-Warn {
     Write-Host "  [WARN] $Message" -ForegroundColor Yellow
 }
 
+function Write-Info {
+    param([string]$Message)
+    Write-Host "  [INFO] $Message" -ForegroundColor Gray
+}
+
+function Test-IsRepoLocalBuildProcess {
+    <#
+    判断进程是否运行于当前仓库的构建/产物目录中。
+    安装版（如 D:\soft\Deck Pane\deck-pane.exe）或其他仓库的进程一律返回 false，避免 -StopRunningApp 误杀。
+    #>
+    param(
+        [object]$Process,
+        [string]$RepositoryRoot
+    )
+
+    if ($null -eq $Process) {
+        return $false
+    }
+    $rawPath = $null
+    try {
+        $rawPath = $Process.Path
+    } catch {
+        # 无权读取路径（例如高权限进程）时保守跳过，绝不按进程名盲杀
+        return $false
+    }
+    if ([string]::IsNullOrWhiteSpace($rawPath)) {
+        return $false
+    }
+    if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
+        return $false
+    }
+
+    try {
+        $separator = [System.IO.Path]::DirectorySeparatorChar
+        $altSeparator = [System.IO.Path]::AltDirectorySeparatorChar
+        $trailing = [char[]]@($separator, $altSeparator)
+        $processFull = [System.IO.Path]::GetFullPath([string]$rawPath).TrimEnd($trailing)
+        $rootFull = [System.IO.Path]::GetFullPath($RepositoryRoot).TrimEnd($trailing)
+        $localRoots = @(
+            (Join-Path $rootFull "src-tauri\target"),
+            (Join-Path $rootFull "dist-dev"),
+            (Join-Path $rootFull "dist-release")
+        )
+        foreach ($localRoot in $localRoots) {
+            $prefix = [System.IO.Path]::GetFullPath($localRoot).TrimEnd($trailing) + $separator
+            if ($processFull.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $true
+            }
+        }
+    } catch {
+        return $false
+    }
+    return $false
+}
+
 function Require-Command {
     param([string]$Name)
     $cmd = Get-Command $Name -ErrorAction SilentlyContinue
@@ -124,16 +179,31 @@ try {
         Write-Host "  Git 状态: $branch @ $headSha ($dirtyInfo)"
     }
 
-    $running = @(Get-Process -Name "deck-pane" -ErrorAction SilentlyContinue)
-    if ($running.Count -gt 0) {
+    $allRunning = @(Get-Process -Name "deck-pane" -ErrorAction SilentlyContinue)
+    $localRunning = @($allRunning | Where-Object {
+        Test-IsRepoLocalBuildProcess -Process $_ -RepositoryRoot $RootDir
+    })
+    $externalRunning = @($allRunning | Where-Object {
+        -not (Test-IsRepoLocalBuildProcess -Process $_ -RepositoryRoot $RootDir)
+    })
+    if ($localRunning.Count -gt 0) {
         if ($StopRunningApp) {
-            Write-Warn "检测到正在运行的 deck-pane 进程 ($($running.Count) 个)，正在关闭..."
-            $running | Stop-Process -Force
+            Write-Warn "检测到当前仓库构建产物目录中运行的 deck-pane 进程 ($($localRunning.Count) 个)，正在关闭（不会关闭安装版）..."
+            $localRunning | ForEach-Object {
+                try {
+                    Stop-Process -Id $_.Id -Force -ErrorAction Stop
+                } catch {
+                    Write-Warn "关闭进程 $($_.Id) 失败: $($_.Exception.Message)"
+                }
+            }
             Start-Sleep -Milliseconds 500
-            Write-Ok "已关闭旧的 deck-pane 进程"
+            Write-Ok "已关闭当前仓库构建产物目录中的 deck-pane 进程"
         } else {
-            Write-Warn "检测到当前有 $($running.Count) 个 deck-pane 进程在运行；构建本身可正常完成，但安装覆盖或调试测试前建议先退出旧进程（或加 -StopRunningApp 自动关闭）。"
+            Write-Warn "检测到当前仓库构建产物目录中有 $($localRunning.Count) 个 deck-pane 进程在运行；若编译或清理遇到文件占用，可先退出它们，或加 -StopRunningApp 仅关闭这些构建进程。"
         }
+    }
+    if ($externalRunning.Count -gt 0) {
+        Write-Info "检测到 $($externalRunning.Count) 个安装版或其他位置的 Deck Pane 进程；构建脚本不会关闭它们，也不会影响当前打包。"
     }
 
     $needInstall = $InstallDeps -or (-not (Test-Path (Join-Path $RootDir "node_modules")))

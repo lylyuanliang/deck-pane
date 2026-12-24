@@ -100,6 +100,41 @@ impl NotesStore {
         })
     }
 
+    /// 按云同步下发的原始 Markdown 原样落盘，并重建该随笔的元数据与 FTS5 索引
+    pub fn import_markdown(&self, id: &str, raw: &str) -> Result<NoteMeta, String> {
+        validate_note_id(id)?;
+        let file_name = format!("{id}.md");
+        let file_path = self.notes_dir.join(&file_name);
+        fs::write(&file_path, raw).map_err(|e| format!("写入同步随笔文件失败: {e}"))?;
+        let parsed = parse_note_markdown(id, raw);
+        let tags_joined = parsed.tags.join(", ");
+        let preview: String = parsed.body.chars().take(120).collect();
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT OR REPLACE INTO notes_meta (id, title, tags, preview, file_name) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, parsed.title, tags_joined, preview, file_name],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM notes_fts WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO notes_fts (id, title, tags, body) VALUES (?1, ?2, ?3, ?4)",
+            params![id, parsed.title, tags_joined, parsed.body],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(NoteMeta {
+            id: id.to_string(),
+            title: parsed.title,
+            tags: parsed.tags,
+            preview,
+            file_name,
+        })
+    }
+
     /// 列出已保存的全部随笔元数据
     pub fn list_notes(&self) -> Result<Vec<NoteMeta>, String> {
         let mut stmt = self

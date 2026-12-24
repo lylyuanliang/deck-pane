@@ -1,5 +1,9 @@
 //! 卡片消息总线路由器：在线实例注册表、双执行端分发、超时回执与内存 Trace 环
 
+use crate::bus::causal::{
+    allows_automation_dispatch, current_causal_context, event_chain_context, with_causal_context,
+    AutomationGuard, AutomationGuardDecision, BusCausalContext, MAX_AUTOMATION_EVENT_DEPTH,
+};
 use crate::bus::contract::{
     validate_params_against_schema, BusCallRequest, BusCallResult, BusErrorCode, BusErrorDetail,
     BusPublishInput, BusReplyInput, BusSource, BusTraceEntry, CardCapabilityDetail,
@@ -40,6 +44,8 @@ pub struct BusRuntime {
     pending: Mutex<HashMap<String, oneshot::Sender<BusReplyInput>>>,
     /// 最近 100 条调用追踪
     traces: Mutex<VecDeque<BusTraceEntry>>,
+    /// 自动化事件防环守卫（按根事件的规则去重与动作预算）
+    automation_guard: Mutex<AutomationGuard>,
 }
 
 impl BusRuntime {
@@ -65,6 +71,27 @@ impl BusRuntime {
         if let Ok(mut guard) = self.online.lock() {
             guard.remove(&(card_id.to_string(), window_label.to_string()));
         }
+    }
+
+    /// 尝试消费自动化执行额度：同一根事件对同一规则只允许一次，并限制根事件总动作数
+    pub fn try_consume_automation(
+        &self,
+        root_event_id: &str,
+        rule_id: &str,
+        now_ms: i64,
+    ) -> AutomationGuardDecision {
+        self.automation_guard
+            .lock()
+            .map(|mut guard| guard.try_consume(root_event_id, rule_id, now_ms))
+            .unwrap_or(AutomationGuardDecision::BudgetExceeded)
+    }
+
+    /// 已拦截的自动化次数（观测用）
+    pub fn automation_guard_blocked_count(&self) -> u64 {
+        self.automation_guard
+            .lock()
+            .map(|guard| guard.blocked_count())
+            .unwrap_or(0)
     }
 
     /// 查询指定 typeId 当前在线实例（同一 cardId 同时在桌面和抽屉挂载时优先桌面态）
@@ -324,6 +351,7 @@ pub fn publish_bus_event(
     };
     let source_kind = source.kind.clone();
     let state = app.state::<AppState>();
+    let parent_context = current_causal_context();
     let record = {
         let mut store = state
             .reminders
@@ -340,7 +368,23 @@ pub fn publish_bus_event(
         })?
     };
     let _ = app.emit("bus:event", &record);
-    crate::ai::extras::dispatch_matching_automations(app, topic, &record.payload, &source_kind);
+    let event_context = event_chain_context(parent_context.as_ref(), &record.id);
+    if allows_automation_dispatch(&event_context) {
+        crate::ai::extras::dispatch_matching_automations(
+            app,
+            topic,
+            &record.payload,
+            &source_kind,
+            event_context,
+        );
+    } else if !event_context.suppress_automations
+        && event_context.depth > MAX_AUTOMATION_EVENT_DEPTH
+    {
+        eprintln!(
+            "[automation-guard] skipped topic {} root {}: depth {} exceeds limit {}",
+            topic, event_context.root_event_id, event_context.depth, MAX_AUTOMATION_EVENT_DEPTH
+        );
+    }
     Ok(IngestOutcome {
         ok: true,
         seq: record.seq,
@@ -390,7 +434,15 @@ pub async fn dispatch_bus_call(
     let bus_runtime = app.state::<BusRuntime>();
     let state = app.state::<AppState>();
 
-    let result = dispatch_inner(app, &state, &bus_runtime, &id, &trace_id, &source, &request).await;
+    // 如果调用来自某个事件处理/自动化任务，沿用其因果上下文；
+    // 否则以本次调用的 traceId 开新根，供 handler 内部发布的事件继续传播。
+    let causal_context = current_causal_context()
+        .unwrap_or_else(|| BusCausalContext::new_call_context(&trace_id, &id));
+    let result = with_causal_context(
+        causal_context,
+        dispatch_inner(app, &state, &bus_runtime, &id, &trace_id, &source, &request),
+    )
+    .await;
 
     let elapsed = started.elapsed().as_millis() as u64;
     bus_runtime.record_trace(BusTraceEntry {

@@ -17,6 +17,10 @@ pub const MAX_IMAGE_ATTACHMENTS: usize = 4;
 /// 单张图片 base64 字符串最大长度（约 4.5MB 原图）
 pub const MAX_IMAGE_BASE64_LEN: usize = 6_000_000;
 
+/// 工具调用被中断（应用退出/崩溃）后补入历史时的工具结果说明
+pub const INTERRUPTED_TOOL_MSG: &str =
+    "工具调用在完成前被中断（应用退出或重启），未执行或结果未记录";
+
 /// 用户随消息发送的位图图片附件（严禁 SVG 等矢量脚本格式）
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -134,6 +138,9 @@ pub struct AiSettings {
     /// 是否启用内置 MCP Server（复用回环网关 `/v1/mcp` 与 Bearer Token）
     #[serde(default = "default_true")]
     pub mcp_enabled: bool,
+    /// 长耗时或失败的 AI 回合结束后是否发送一次性胶囊提醒
+    #[serde(default = "default_true")]
+    pub notify_on_turn_complete: bool,
     /// 按卡片 `typeId` 配置的敏感访问策略（如 `"mail"` / `"clipboard-history"`）
     pub sensitive_access_policies: BTreeMap<String, SensitiveAccessPolicy>,
 }
@@ -147,6 +154,7 @@ impl Default for AiSettings {
             auto_compact_threshold_pct: DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
             idle_new_session_minutes: DEFAULT_IDLE_NEW_SESSION_MINUTES,
             mcp_enabled: true,
+            notify_on_turn_complete: true,
             sensitive_access_policies: BTreeMap::new(),
         }
     }
@@ -355,6 +363,34 @@ pub struct AiConfirmRequest {
     pub is_local_model: bool,
 }
 
+/// 正在执行的工具调用摘要（供卡片重新显示时恢复“执行中”提示）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiActiveToolInfo {
+    pub call_id: String,
+    pub type_id: String,
+    pub action: String,
+    /// 本轮工具开始执行的时间戳（毫秒）
+    pub started_at: i64,
+}
+
+/// 当前会话活跃 AI 回合快照（卡片/预览重新挂载时用于恢复等待状态与进度）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiActiveTurnSnapshot {
+    pub request_id: String,
+    pub session_id: String,
+    /// waiting_model | streaming | running_tool | waiting_confirm
+    pub phase: String,
+    /// 当前模型轮次已累计的文本（仅 streaming/工具调用前的文本）
+    pub content: String,
+    pub started_at: i64,
+    pub phase_started_at: i64,
+    pub active_tool: Option<AiActiveToolInfo>,
+    pub pending_confirm: Option<AiConfirmRequest>,
+    pub completed_tool_count: usize,
+}
+
 /// 流式对话推送事件
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -482,6 +518,7 @@ mod tests {
         assert!(!settings.confirm_write);
         assert_eq!(settings.auto_compact_threshold_pct, 75);
         assert_eq!(settings.idle_new_session_minutes, 120);
+        assert!(settings.notify_on_turn_complete);
         assert!(settings.sensitive_access_policies.is_empty());
     }
 

@@ -27,10 +27,15 @@ use crate::ai::secrets::AiSecretsStore;
 use crate::ai::store::AiStore;
 use crate::ai::tools;
 use crate::ai::types::AiSession;
+use crate::bus::causal::allows_automation_dispatch;
+use crate::bus::causal::with_causal_context;
+use crate::bus::causal::AutomationGuardDecision;
+use crate::bus::causal::BusCausalContext;
 use crate::bus::contract::BusCallRequest;
 use crate::bus::contract::BusSource;
 use crate::bus::contract::BusTarget;
 use crate::bus::router::dispatch_bus_call;
+use crate::bus::router::BusRuntime;
 use crate::commands::load_settings_from_paths;
 use crate::commands::AppState;
 
@@ -514,14 +519,19 @@ pub fn dispatch_matching_automations(
     topic: &str,
     payload: &Value,
     source_kind: &str,
+    causal_context: BusCausalContext,
 ) {
-    if source_kind.trim().eq_ignore_ascii_case("ai") || is_forbidden_topic(topic) {
+    // AI 来源事件防自激；超深度或显式抑制的因果链不再进入自动化
+    if source_kind.trim().eq_ignore_ascii_case("ai")
+        || is_forbidden_topic(topic)
+        || !allows_automation_dispatch(&causal_context)
+    {
         return;
     }
     let app_clone = app.clone();
     let topic_owned = topic.trim().to_string();
     let payload_owned = payload.clone();
-    tauri::async_runtime::spawn(async move {
+    tauri::async_runtime::spawn(with_causal_context(causal_context.clone(), async move {
         let state = app_clone.state::<AppState>();
         let store = AiExtrasStore::new(state.paths.db_file.clone());
         let Ok(rules) = store.list_automations() else {
@@ -532,6 +542,21 @@ pub fn dispatch_matching_automations(
             .into_iter()
             .filter(|r| automation_should_fire(r, &topic_owned, now_ms))
         {
+            let decision = app_clone
+                .try_state::<BusRuntime>()
+                .map(|runtime| {
+                    runtime.try_consume_automation(&causal_context.root_event_id, &rule.id, now_ms)
+                })
+                .unwrap_or(AutomationGuardDecision::BudgetExceeded);
+            if decision != AutomationGuardDecision::Allow {
+                eprintln!(
+                    "[automation-guard] skipped rule {} root {}: {}",
+                    rule.id,
+                    causal_context.root_event_id,
+                    decision.reason()
+                );
+                continue;
+            }
             let _ = store.mark_automation_triggered(&rule.id, now_ms);
             let rendered =
                 render_automation_message(&rule.prompt_template, &topic_owned, &payload_owned);
@@ -552,10 +577,19 @@ pub fn dispatch_matching_automations(
                     },
                     action: "reminder.notify".to_string(),
                     kind: "command".to_string(),
-                    params: Some(
-                        json!({ "title": rule.name, "body": rendered, "delivery": "capsule" }),
-                    ),
-                    idempotency_key: None,
+                    params: Some(json!({
+                        "title": rule.name,
+                        "body": rendered,
+                        "delivery": "capsule",
+                        "idempotencyKey": format!(
+                            "auto:{}:{}",
+                            causal_context.root_event_id, rule.id
+                        ),
+                    })),
+                    idempotency_key: Some(format!(
+                        "auto:{}:{}",
+                        causal_context.root_event_id, rule.id
+                    )),
                     timeout_ms: None,
                 };
                 let src = BusSource {
@@ -569,7 +603,7 @@ pub fn dispatch_matching_automations(
                     .await;
             }
         }
-    });
+    }));
 }
 
 async fn run_automation_summary(

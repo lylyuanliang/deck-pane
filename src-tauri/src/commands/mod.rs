@@ -305,6 +305,9 @@ pub struct DockSettingsData {
     /// 老用户一次性自动开启 `builtin.ai` 的迁移完成标记（避免覆盖后续手动关闭）
     #[serde(default)]
     pub ai_builtin_migrated: bool,
+    /// WebDAV 云同步本机配置（密码单独存入 sync_secrets.enc，不在此结构中）
+    #[serde(default)]
+    pub sync: crate::sync::SyncConfig,
 }
 
 impl Default for DockSettingsData {
@@ -347,6 +350,7 @@ impl Default for DockSettingsData {
             ingress_port: None,
             ai: crate::ai::types::AiSettings::default(),
             ai_builtin_migrated: true,
+            sync: crate::sync::SyncConfig::default(),
         }
     }
 }
@@ -458,6 +462,8 @@ pub struct AppState {
     /// 进行中的插件安装任务（包名 → 取消标志）
     pub plugin_installs:
         Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
+    /// WebDAV 云同步引擎（后台调度、互斥与状态共享）
+    pub sync: Arc<crate::sync::engine::SyncEngine>,
 }
 
 impl AppState {
@@ -476,6 +482,7 @@ impl AppState {
     ) -> Self {
         let icon_flag_file = paths.config_dir.join("desktop_icons_hidden.flag");
         let sys_monitor = shell_ops::SystemMonitor::new();
+        let sync = Arc::new(crate::sync::engine::SyncEngine::new(paths.clone()));
         Self {
             drawer_centered: std::sync::atomic::AtomicBool::new(false),
             paths,
@@ -495,6 +502,7 @@ impl AppState {
             privacy: Mutex::new(crate::storage::privacy::PrivacyState::default()),
             icon_flag_file,
             plugin_installs: Mutex::new(std::collections::HashMap::new()),
+            sync,
         }
     }
 
@@ -681,6 +689,7 @@ mod mail_send;
 mod mail_sync;
 mod plugins_market;
 mod storage;
+mod sync;
 mod window_privacy;
 mod workspace;
 
@@ -699,5 +708,6 @@ pub use mail_send::*;
 pub use mail_sync::*;
 pub use plugins_market::*;
 pub use storage::*;
+pub use sync::*;
 pub use window_privacy::*;
 pub use workspace::*;

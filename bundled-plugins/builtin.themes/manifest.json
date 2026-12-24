@@ -175,6 +175,7 @@
         "drawerBehavior": "compact",
         "resizable": false,
         "defaultSize": { "width": 176, "height": 176 },
+        "sync": { "syncable": false },
         "permissions": []
       }
     ],

@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { activeSnoozeUntil, unhandledFiredOccurrences } from "../shared/reminderOccurrence";
 import type { ReminderView } from "../shared/ipc";
+import { getReminderSourceInfo, reminderSourceColor } from "../shared/reminderSource";
+import { ReminderSourceIcon } from "./ReminderSourceIcon";
 
 /**
  * 胶囊根容器通用样式：字体族跟随全局设置，字号缩放走胶囊专用封顶变量
@@ -164,6 +166,7 @@ export function CapsuleCard({
     return () => window.clearInterval(timer);
   }, [state.expanded, items.length]);
   const latest = items[spotlight % Math.max(1, items.length)] ?? items[0];
+  const latestSource = latest ? getReminderSourceInfo(latest) : null;
 
   if (!latest) {
     // 常驻模式下即使没有待提醒也要留一个折叠胶囊，否则窗口是空白的
@@ -209,6 +212,14 @@ export function CapsuleCard({
             {latest.title}
           </span>
           <span className="block truncate text-[0.59375rem]" style={{ color: "var(--td-text-muted)" }}>
+            {state.unread > 0 && latestSource ? (
+              <span
+                data-testid="capsule-collapsed-source"
+                style={{ color: reminderSourceColor(latestSource.tone) }}
+              >
+                {latestSource.label} ·{" "}
+              </span>
+            ) : null}
             {state.unread > 0 ? `${state.unread} 条待提醒` : "没有待提醒"}
           </span>
         </span>
@@ -274,7 +285,9 @@ export function CapsuleCard({
         className="flex flex-col gap-1 overflow-y-auto"
         style={{ maxHeight: CAPSULE_MAX_ROWS * CAPSULE_ROW_HEIGHT }}
       >
-        {items.map((item) => (
+        {items.map((item) => {
+          const source = getReminderSourceInfo(item);
+          return (
           <div
             key={item.id}
             data-busy={busyId === item.id || undefined}
@@ -292,8 +305,26 @@ export function CapsuleCard({
               <span className="block truncate text-[0.6875rem]" style={{ color: "var(--td-text-primary)" }}>
                 {item.title}
               </span>
-              <span className="block truncate text-[0.59375rem]" style={{ color: "var(--td-text-muted)" }}>
-                {formatOccurrence(item)}
+              <span
+                className="flex min-w-0 items-center gap-1 text-[0.59375rem]"
+                style={{ color: "var(--td-text-muted)" }}
+              >
+                {source && (
+                  <>
+                    <span
+                      data-testid="capsule-reminder-source"
+                      data-source-kind={source.tone}
+                      title={source.detail}
+                      className="inline-flex min-w-0 items-center gap-0.5 font-medium"
+                      style={{ color: reminderSourceColor(source.tone) }}
+                    >
+                      <ReminderSourceIcon tone={source.tone} />
+                      <span className="truncate">{source.label}</span>
+                    </span>
+                    <span className="shrink-0">·</span>
+                  </>
+                )}
+                <span className="shrink-0">{formatOccurrence(item)}</span>
               </span>
             </span>
             <span className="flex shrink-0 gap-px">
@@ -331,7 +362,8 @@ export function CapsuleCard({
               </IconAction>
             </span>
           </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

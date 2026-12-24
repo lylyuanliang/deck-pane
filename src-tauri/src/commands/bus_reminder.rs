@@ -40,6 +40,7 @@ pub async fn reminder_put(
         let mut store = state.reminders.lock().map_err(|_| "提醒存储锁失效")?;
         store.upsert(payload)?
     };
+    state.sync.mark_dirty();
     let _ = app.emit("state:reminders-updated", ());
     state.reminder_wakeup.notify_one();
     Ok(outcome)
@@ -199,6 +200,7 @@ pub async fn reminder_patch(
         let mut store = state.reminders.lock().map_err(|_| "提醒存储锁失效")?;
         store.patch(&id, patch)?
     };
+    state.sync.mark_dirty();
     let _ = app.emit("state:reminders-updated", ());
     Ok(view)
 }
@@ -244,6 +246,7 @@ pub async fn reminder_act(
         act.occurrence_at = store.resolve_action_occurrence(&act.id, &act.occurrence_at)?;
         store.act(act.clone())?
     };
+    state.sync.mark_dirty();
     let _ = app.emit("state:reminders-updated", ());
     let _ = app.emit(
         "reminder:acted",
@@ -269,6 +272,7 @@ pub async fn reminder_delete(
         let mut store = state.reminders.lock().map_err(|_| "提醒存储锁失效")?;
         store.delete(&id)?;
     }
+    state.sync.mark_dirty();
     let _ = app.emit("state:reminders-updated", ());
     Ok(())
 }
@@ -285,6 +289,7 @@ pub async fn reminder_delete_by_source(
         let mut store = state.reminders.lock().map_err(|_| "提醒存储锁失效")?;
         store.archive_by_source(&producer_card_id, entry_id.as_deref())?
     };
+    state.sync.mark_dirty();
     let _ = app.emit("state:reminders-updated", ());
     Ok(affected)
 }

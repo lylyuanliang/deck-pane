@@ -93,6 +93,7 @@ pub fn scan_storage_usage(paths: &DataPaths) -> StorageUsageReport {
     let staging_dir = paths.cache_dir.join("staging");
     let notes_idx_db = paths.notes_dir.join("idx.db");
     let ai_secrets = paths.root.join("ai_secrets.enc");
+    let sync_secrets = paths.root.join("sync_secrets.enc");
     let vault_dir = paths.vault_file.parent().unwrap_or(&paths.root);
 
     let (icon_b, icon_c) = dir_usage(&paths.icon_cache_dir, false, None, None);
@@ -110,6 +111,7 @@ pub fn scan_storage_usage(paths: &DataPaths) -> StorageUsageReport {
     let (ai_eb, ai_ec, ai_ab, ai_ac) = ai_session_stats(&paths.db_file);
     let (vault_b, vault_c) = file_usage(&paths.vault_file);
     let (ai_sb, ai_sc) = file_usage(&ai_secrets);
+    let (sync_sb, sync_sc) = file_usage(&sync_secrets);
     let (notes_b, notes_c) = dir_usage(&paths.notes_dir, false, None, Some("md"));
     let (cfg_b, cfg_c) = dir_usage(&paths.config_dir, false, Some(&paths.snapshots_dir), None);
     let (mut plug_b, mut plug_c) = dir_usage(&paths.plugins_dir, false, None, None);
@@ -119,7 +121,7 @@ pub fn scan_storage_usage(paths: &DataPaths) -> StorageUsageReport {
         plug_c = plug_c.saturating_add(lc);
     }
 
-    let mut items = Vec::with_capacity(14);
+    let mut items = Vec::with_capacity(15);
     let mut add = |id, tier, label, desc, stat: (u64, usize), path: &Path, open| {
         items.push(StorageItemUsage {
             id: String::from(id),
@@ -232,6 +234,15 @@ pub fn scan_storage_usage(paths: &DataPaths) -> StorageUsageReport {
         "受保护 AI 密钥文件。",
         (ai_sb, ai_sc),
         &paths.root,
+        true,
+    );
+    add(
+        "sync-secrets",
+        p,
+        "云同步凭据文件",
+        "受保护 WebDAV 凭据文件。",
+        (sync_sb, sync_sc),
+        &sync_secrets,
         true,
     );
     add(
@@ -361,7 +372,7 @@ pub fn run_startup_maintenance(paths: &DataPaths) {
 /// 白名单映射允许打开的目录路径（严禁接收任意前端路径）
 pub fn resolve_openable_dir(paths: &DataPaths, id: &str) -> Option<PathBuf> {
     Some(match id.trim() {
-        "data-root" | "ai-secrets" => paths.root.clone(),
+        "data-root" | "ai-secrets" | "sync-secrets" => paths.root.clone(),
         "icon-cache" => paths.icon_cache_dir.clone(),
         "plugin-market" => paths.cache_dir.join("plugin-market"),
         "plugin-staging" => paths.cache_dir.join("staging"),
@@ -964,19 +975,48 @@ mod tests {
     fn protected_items_are_skipped_and_never_deleted() {
         let (root, paths) = make_paths("protected");
         let ai_sec = paths.root.join("ai_secrets.enc");
+        let sync_sec = paths.root.join("sync_secrets.enc");
         let (note_f, cfg_f, plug_f) = (
             paths.notes_dir.join("keep.md"),
             paths.config_dir.join("settings.json"),
             paths.plugins_dir.join("manifest.json"),
         );
         fs::create_dir_all(&paths.plugins_dir).unwrap();
-        for f in [&paths.vault_file, &ai_sec, &note_f, &cfg_f, &plug_f] {
+        for f in [
+            &paths.vault_file,
+            &ai_sec,
+            &sync_sec,
+            &note_f,
+            &cfg_f,
+            &plug_f,
+        ] {
             fs::write(f, b"keep").unwrap();
         }
-        let ids = ["vault", "ai-secrets", "notes", "config", "plugins"]
-            .into_iter()
-            .map(String::from)
-            .collect();
+        let report = scan_storage_usage(&paths);
+        let sync_item = report
+            .items
+            .iter()
+            .find(|item| item.id == "sync-secrets")
+            .expect("受保护清单应包含 sync-secrets");
+        assert_eq!(sync_item.tier, "protected");
+        assert_eq!(sync_item.label, "云同步凭据文件");
+        assert_eq!(sync_item.path, sync_sec.to_string_lossy());
+        assert!(sync_item.can_open_dir);
+        assert_eq!(
+            resolve_openable_dir(&paths, "sync-secrets"),
+            Some(paths.root.clone())
+        );
+        let ids = [
+            "vault",
+            "ai-secrets",
+            "sync-secrets",
+            "notes",
+            "config",
+            "plugins",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
         let res = clean_storage_items(
             &paths,
             None,
@@ -986,10 +1026,17 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(res.skipped_protected.len(), 5);
-        assert!([&paths.vault_file, &ai_sec, &note_f, &cfg_f, &plug_f]
-            .iter()
-            .all(|f| f.exists()));
+        assert_eq!(res.skipped_protected.len(), 6);
+        assert!([
+            &paths.vault_file,
+            &ai_sec,
+            &sync_sec,
+            &note_f,
+            &cfg_f,
+            &plug_f
+        ]
+        .iter()
+        .all(|f| f.exists()));
         let _ = fs::remove_dir_all(&root);
     }
 

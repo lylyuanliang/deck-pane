@@ -92,4 +92,69 @@ describe("胶囊折叠态轮播", () => {
     });
     expect(screen.getByTestId("capsule-expanded")).toHaveTextContent("待提醒 · 3");
   });
+
+  it("展开态与折叠态标明内置 AI / 外部 AI 来源，便于区分不同通知提供方", () => {
+    const aiReminder = {
+      ...items[0],
+      id: "rem-ai",
+      producerCardId: "bus:builtin.ai",
+      sourceKind: "ai",
+      sourceName: "AI 助手",
+      title: "AI 任务完成",
+    } as unknown as ReminderView;
+    const externalReminder = {
+      ...items[1],
+      id: "rem-ext",
+      producerCardId: "ext:claude-code",
+      sourceKind: "external",
+      sourceName: "Claude Code",
+      title: "外部任务完成",
+    } as unknown as ReminderView;
+
+    const { rerender } = render(
+      <CapsuleCard
+        items={[aiReminder]}
+        state={{ ...initialCapsuleState, visible: true, expanded: true, unread: 1 }}
+        onExpand={() => {}}
+        onCollapse={() => {}}
+        onAct={() => {}}
+        onOpenSource={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+    expect(screen.getByTestId("capsule-reminder-source")).toHaveAttribute(
+      "data-source-kind",
+      "ai",
+    );
+    expect(screen.getByTestId("capsule-reminder-source")).toHaveTextContent("AI 助手");
+    expect(screen.getByTestId("capsule-reminder-source").querySelector("svg")).not.toBeNull();
+
+    rerender(
+      <CapsuleCard
+        items={[externalReminder, aiReminder]}
+        state={{ ...initialCapsuleState, visible: true, expanded: true, unread: 2 }}
+        onExpand={() => {}}
+        onCollapse={() => {}}
+        onAct={() => {}}
+        onOpenSource={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+    const sourceBadges = screen.getAllByTestId("capsule-reminder-source");
+    expect(sourceBadges[0]).toHaveAttribute("data-source-kind", "external");
+    expect(sourceBadges[0]).toHaveTextContent("外部 · Claude Code");
+
+    rerender(
+      <CapsuleCard
+        items={[aiReminder]}
+        state={{ ...initialCapsuleState, visible: true, expanded: false, unread: 1 }}
+        onExpand={() => {}}
+        onCollapse={() => {}}
+        onAct={() => {}}
+        onOpenSource={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+    expect(screen.getByTestId("capsule-collapsed-source")).toHaveTextContent("AI 助手");
+  });
 });

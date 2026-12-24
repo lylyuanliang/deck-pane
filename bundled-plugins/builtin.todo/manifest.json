@@ -14,6 +14,7 @@
         "description": "回车快速记录待办、优先级圆点与未完成角标",
         "entry": "dist/index.html",
         "defaultSize": { "width": 280, "height": 260 },
+        "sync": { "syncable": true, "defaultEnabled": true },
         "configSchema": {
           "defaultPriority": {
             "type": "select",
@@ -216,6 +217,7 @@
         "rendering": "native",
         "unique": true,
         "defaultSize": { "width": 320, "height": 288 },
+        "sync": { "syncable": true, "defaultEnabled": true },
         "busContract": {
           "version": "1",
           "summary": "创建即时或定时提醒，查询、暂停、完成与删除提醒规则（卡片未打开亦可后台运行）",

@@ -1375,7 +1375,7 @@ export interface ReminderDuePayload {
   id?: string;
   cardId: string;
   entryId: string;
-  sourceKind?: "card" | "plugin" | "external";
+  sourceKind?: "card" | "plugin" | "external" | "ai";
   sourceName?: string | null;
   openTarget?: string | null;
   title: string;
@@ -1405,7 +1405,7 @@ export interface ReminderView {
   id: string;
   producerCardId: string;
   producerEntryId: string;
-  sourceKind?: "card" | "plugin" | "external";
+  sourceKind?: "card" | "plugin" | "external" | "ai";
   sourceName?: string | null;
   openTarget?: string | null;
   title: string;

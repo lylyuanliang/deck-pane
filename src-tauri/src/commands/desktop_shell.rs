@@ -220,6 +220,7 @@ pub fn toggle_clipboard_pin(
             .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
         guard.toggle_pin(&id)?
     };
+    state.sync.mark_dirty();
     let _ = app.emit("state:clipboard-updated", ());
     Ok(pinned)
 }
@@ -285,6 +286,7 @@ pub fn insert_clipboard_entry(
             &orphan_images,
         );
     }
+    state.sync.mark_dirty();
     let _ = app.emit("state:clipboard-updated", ());
     Ok(true)
 }
@@ -296,19 +298,24 @@ pub fn delete_clipboard_entry(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    let deleted = {
+    let (deleted, deleted_keys) = {
         let guard = state
             .clipboard
             .lock()
             .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
+        let deleted_key = guard.get_entry(&id)?.and_then(|entry| {
+            matches!(entry.kind.as_str(), "text" | "link")
+                .then(|| crate::sync::merge::clipboard_dedupe_key(&entry.kind, &entry.content))
+        });
         let (deleted, orphan_images) = guard.delete_entry(&id)?;
         clipboard_image::remove_clipboard_image_files(
             &state.paths.clipboard_images_dir,
             &orphan_images,
         );
-        deleted
+        (deleted, deleted_key.into_iter().collect::<Vec<_>>())
     };
     if deleted {
+        state.sync.record_clipboard_deletion_keys(&deleted_keys);
         let _ = app.emit("state:clipboard-updated", ());
     }
     Ok(deleted)
@@ -321,19 +328,31 @@ pub fn delete_clipboard_entries(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
-    let deleted = {
+    let (deleted, deleted_keys) = {
         let guard = state
             .clipboard
             .lock()
             .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
+        let mut keys = Vec::new();
+        for id in &ids {
+            if let Some(entry) = guard.get_entry(id)? {
+                if matches!(entry.kind.as_str(), "text" | "link") {
+                    keys.push(crate::sync::merge::clipboard_dedupe_key(
+                        &entry.kind,
+                        &entry.content,
+                    ));
+                }
+            }
+        }
         let (deleted, orphan_images) = guard.delete_entries(&ids)?;
         clipboard_image::remove_clipboard_image_files(
             &state.paths.clipboard_images_dir,
             &orphan_images,
         );
-        deleted
+        (deleted, keys)
     };
     if deleted > 0 {
+        state.sync.record_clipboard_deletion_keys(&deleted_keys);
         let _ = app.emit("state:clipboard-updated", ());
     }
     Ok(deleted)
@@ -349,19 +368,33 @@ pub fn clear_clipboard_history(
 ) -> Result<usize, String> {
     let keep = keep_pinned.unwrap_or(true);
     let filter = kind_filter.as_deref().unwrap_or("all");
-    let deleted = {
+    let (deleted, deleted_keys) = {
         let guard = state
             .clipboard
             .lock()
             .map_err(|_| "剪贴板存储锁已损坏".to_string())?;
+        let mut keys = Vec::new();
+        if let Ok(entries) = guard.query("all", "") {
+            for entry in entries {
+                let kind_matches = filter == "all" || entry.kind == filter;
+                let removable = !keep || !entry.pinned;
+                if kind_matches && removable && matches!(entry.kind.as_str(), "text" | "link") {
+                    keys.push(crate::sync::merge::clipboard_dedupe_key(
+                        &entry.kind,
+                        &entry.content,
+                    ));
+                }
+            }
+        }
         let (deleted, orphan_images) = guard.clear_entries(keep, filter)?;
         clipboard_image::remove_clipboard_image_files(
             &state.paths.clipboard_images_dir,
             &orphan_images,
         );
-        deleted
+        (deleted, keys)
     };
     if deleted > 0 {
+        state.sync.record_clipboard_deletion_keys(&deleted_keys);
         let _ = app.emit("state:clipboard-updated", ());
     }
     Ok(deleted)
@@ -479,6 +512,7 @@ pub fn sync_system_clipboard_blocking(app: &AppHandle) -> Result<bool, String> {
             };
         clipboard_image::remove_clipboard_image_files(&images_dir, &orphan_images);
     }
+    state.sync.mark_dirty();
     let _ = app.emit("state:clipboard-updated", ());
     Ok(true)
 }

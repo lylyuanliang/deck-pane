@@ -13,6 +13,7 @@ import { BusBadge } from "../components/BusBadge";
 import { AboutSettingsPanel } from "../components/AboutSettingsPanel";
 import { AiSettingsPanel } from "../components/AiSettingsPanel";
 import { StorageSettingsPanel } from "../components/StorageSettingsPanel";
+import { SyncSettingsPanel } from "../components/SyncSettingsPanel";
 import { isBusSupportedCard, useBusTypeIds } from "../shared/cardBus";
 import { ModalPortal } from "../components/ModalPortal";
 import { installNativeContextMenuGuard } from "../shared/nativeContextMenu";
@@ -90,6 +91,7 @@ type SettingsTabId =
   | "ai"
   | "bus"
   | "storage"
+  | "sync"
   | "data"
   | "reminders"
   | "privacy"
@@ -115,6 +117,7 @@ const NAV_TABS: Array<{ id: SettingsTabId; label: string }> = [
   { id: "ai", label: "AI 助手" },
   { id: "bus", label: "网关与总线" },
   { id: "storage", label: "存储与缓存" },
+  { id: "sync", label: "云同步" },
   { id: "data", label: "数据与备份" },
   { id: "privacy", label: "隐私与安全" },
   { id: "about", label: "关于" },
@@ -256,6 +259,7 @@ function isValidSettingsTab(value: string | null | undefined): value is Settings
     value === "ai" ||
     value === "bus" ||
     value === "storage" ||
+    value === "sync" ||
     value === "data" ||
     value === "privacy" ||
     value === "reminders"
@@ -1446,6 +1450,8 @@ export function SettingsApp({
         )}
 
         {activeTab === "storage" && <StorageSettingsPanel />}
+
+        {activeTab === "sync" && <SyncSettingsPanel />}
 
         {activeTab === "about" && (
           <AboutSettingsPanel

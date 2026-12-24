@@ -8,6 +8,7 @@ mod organizer_wallpaper;
 pub mod plugins;
 pub mod reminders;
 pub mod storage;
+pub mod sync;
 pub mod updater;
 pub mod win32;
 
@@ -827,11 +828,13 @@ pub fn run() {
                 loaded_plugins,
             );
             let reminder_wakeup = Arc::clone(&state.reminder_wakeup);
+            let sync_engine = Arc::clone(&state.sync);
             app.manage(state);
             if let Some(state_ref) = app.try_state::<AppState>() {
                 commands::sync_privacy_domains(app.handle(), &state_ref, true);
             }
             crate::reminders::scheduler::start(app.handle().clone(), reminder_wakeup);
+            sync_engine.start_background(app.handle().clone());
             if let Err(err) = ingress_runtime.reconcile(app.handle(), ingress_enabled, ingress_port)
             {
                 eprintln!("[ingress] 启动接入网关失败: {err}");
@@ -1056,6 +1059,7 @@ pub fn run() {
             commands::ai_list_sessions,
             commands::ai_create_session,
             commands::ai_get_session_messages,
+            commands::ai_get_active_turn,
             commands::ai_delete_session,
             commands::ai_clear_ephemeral_sessions,
             commands::ai_clear_all_sessions,
@@ -1088,6 +1092,14 @@ pub fn run() {
             commands::storage_clean_items,
             commands::storage_vacuum_dbs,
             commands::storage_open_dir,
+            commands::sync_get_config,
+            commands::sync_save_config,
+            commands::sync_clear_credentials,
+            commands::sync_test_connection,
+            commands::sync_get_status,
+            commands::sync_run_now,
+            commands::sync_get_checklist,
+            commands::sync_delete_remote_card,
             commands::get_ingress_status,
             commands::rotate_ingress_token,
             commands::copy_ingress_token,

@@ -82,6 +82,8 @@ git push origin main --tags
 .\scripts\build_local.ps1 -CleanRelease -StopRunningApp
 ```
 
+`-StopRunningApp` 只关闭当前仓库构建目录（`src-tauri\target`、`dist-dev`、`dist-release`）中的 Deck Pane 实例，不会结束已安装版或其他目录中的进程。
+
 ## 目录结构
 
 ```text

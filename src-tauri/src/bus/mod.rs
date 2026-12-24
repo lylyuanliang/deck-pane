@@ -4,6 +4,7 @@
 //! - `router`：在线实例登记、双执行端路由、`oneshot` 超时回执与内存 Trace 环；
 //! - `handlers`：第一批内置卡片的 backend 处理器。
 
+pub mod causal;
 pub mod contract;
 pub mod handlers;
 pub mod registry;

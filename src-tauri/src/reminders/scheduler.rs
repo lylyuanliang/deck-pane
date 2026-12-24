@@ -149,6 +149,7 @@ pub fn start(app: AppHandle, wakeup: std::sync::Arc<tokio::sync::Notify>) {
                 restore_pending_capsule(&app, state.inner());
                 continue;
             }
+            state.sync.mark_dirty();
 
             // 每轮只读一次卡片与设置，供通道求值使用
             let cards = crate::commands::load_cards_from_paths(&state.paths).unwrap_or_default();

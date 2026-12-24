@@ -281,9 +281,9 @@ export function AiMessageItem({
         </div>
       )}
 
-      {(hasContent || streaming) && (
+      {hasContent && (
         <div className="min-w-0 max-w-full text-[var(--td-text-primary)]">
-          {hasContent && <AiMarkdown content={message.content} />}
+          <AiMarkdown content={message.content} />
           {streaming && (
             <span
               data-testid="ai-streaming-cursor"

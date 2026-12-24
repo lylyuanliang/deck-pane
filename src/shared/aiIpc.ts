@@ -39,6 +39,8 @@ export interface AiSettings {
   idleNewSessionMinutes: number;
   /** 是否启用内置轻量 MCP Server（复用回环网关 `/v1/mcp`） */
   mcpEnabled?: boolean;
+  /** 长耗时或失败的 AI 回合结束后是否发送一次性胶囊提醒 */
+  notifyOnTurnComplete?: boolean;
   /** 按卡片 typeId 配置的敏感访问策略（如 "mail" / "clipboard-history"） */
   sensitiveAccessPolicies: Record<string, SensitiveAccessPolicy>;
 }
@@ -151,6 +153,27 @@ export interface AiConfirmRequest {
   isLocalModel: boolean;
 }
 
+/** 当前正在执行的工具调用摘要（镜像 Rust `AiActiveToolInfo`） */
+export interface AiActiveToolInfo {
+  callId: string;
+  typeId: string;
+  action: string;
+  startedAt: number;
+}
+
+/** 当前活跃 AI 回合快照（用于卡片重新挂载后恢复进度与等待提示） */
+export interface AiActiveTurnSnapshot {
+  requestId: string;
+  sessionId: string;
+  phase: "waiting_model" | "streaming" | "running_tool" | "waiting_confirm";
+  content: string;
+  startedAt: number;
+  phaseStartedAt: number;
+  activeTool: AiActiveToolInfo | null;
+  pendingConfirm: AiConfirmRequest | null;
+  completedToolCount: number;
+}
+
 /** 流式对话推送事件（镜像 Rust `AiStreamEvent`，`type` 标签采用 camelCase） */
 export type AiStreamEvent =
   | {
@@ -253,6 +276,7 @@ export function defaultAiSettings(): AiSettings {
     autoCompactThresholdPct: DEFAULT_AI_AUTO_COMPACT_THRESHOLD_PCT,
     idleNewSessionMinutes: DEFAULT_AI_IDLE_NEW_SESSION_MINUTES,
     mcpEnabled: true,
+    notifyOnTurnComplete: true,
     sensitiveAccessPolicies: {},
   };
 }
@@ -371,6 +395,13 @@ export function aiCreateSession(title?: string): Promise<AiSession> {
 /** 获取指定会话的全部历史消息 */
 export function aiGetSessionMessages(sessionId: string): Promise<AiMessage[]> {
   return safeAiInvoke("ai_get_session_messages", { sessionId }, () => []);
+}
+
+/** 查询指定会话当前是否仍在执行回合（含等待模型、执行工具、等待确认） */
+export function aiGetActiveTurn(
+  sessionId: string,
+): Promise<AiActiveTurnSnapshot | null> {
+  return safeAiInvoke("ai_get_active_turn", { sessionId }, () => null);
 }
 
 /** 删除指定会话及其消息 */

@@ -526,6 +526,25 @@ export function AiSettingsPanel() {
           </div>
           <input type="checkbox" data-testid="ai-confirm-write-switch" className="td-switch shrink-0" checked={settings.confirmWrite} onChange={(e) => void persistSettings({ ...settings, confirmWrite: e.target.checked })} />
         </label>
+        <label className="flex items-center justify-between gap-3 pt-2 border-t td-border-subtle cursor-pointer">
+          <div>
+            <div className="text-xs font-medium text-[var(--td-text-primary)]">AI 任务完成提醒</div>
+            <div className={LABEL_CLS}>
+              {(settings.notifyOnTurnComplete ?? true)
+                ? "长耗时（超过 15 秒）或任务失败时，通过一次性胶囊提醒你"
+                : "已关闭：任务完成或失败时只更新 AI 卡片，不弹胶囊提醒"}
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            data-testid="ai-notify-turn-complete-switch"
+            className="td-switch shrink-0"
+            checked={settings.notifyOnTurnComplete ?? true}
+            onChange={(e) =>
+              void persistSettings({ ...settings, notifyOnTurnComplete: e.target.checked })
+            }
+          />
+        </label>
       </section>
 
       {/* 3. 敏感数据 AI 授权（独立于「隐私锁」） */}

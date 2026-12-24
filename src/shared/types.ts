@@ -129,6 +129,28 @@ export type OrbStyle = string;
 export type DesktopChromeMode = "auto" | "orb" | "bottom-dock";
 export type AmbientClockMode = "auto" | "on" | "off";
 
+/** 卡片类型的云同步声明（镜像 Rust `CardSyncSpec`，插件 manifest 可选字段） */
+export interface CardSyncSpec {
+  /** 是否允许参与云同步（默认 true；私密/纯展示无状态卡可设为 false） */
+  syncable?: boolean;
+  /** 未被用户覆写时是否默认勾选（默认 false） */
+  defaultEnabled?: boolean;
+}
+
+/** WebDAV 云同步配置（镜像 Rust `SyncConfig`；严禁存放密码或 Token） */
+export interface SyncConfig {
+  enabled: boolean;
+  endpointUrl: string;
+  remoteBasePath: string;
+  username: string;
+  pollIntervalMinutes: number;
+  syncNotes: boolean;
+  syncReminders: boolean;
+  syncClipboardText: boolean;
+  syncSharedSettings: boolean;
+  cardOverrides: Record<string, boolean>;
+}
+
 export interface DockSettings {
   themeId: string;
   dockEdge: DockEdge;
@@ -172,6 +194,8 @@ export interface DockSettings {
   ingressPort?: number | null;
   /** 老用户一次性自动开启 builtin.ai 迁移标记 */
   aiBuiltinMigrated?: boolean;
+  /** WebDAV 云同步配置（可选，缺省时按默认配置处理） */
+  sync?: SyncConfig;
 }
 
 /** 通用事件收件箱标准事件记录 */
@@ -179,7 +203,7 @@ export interface BusEventRecord {
   seq: number;
   id: string;
   topic: string;
-  sourceKind: "card" | "plugin" | "external";
+  sourceKind: "card" | "plugin" | "external" | "ai";
   sourceId: string;
   sourceName?: string | null;
   idempotencyKey?: string | null;
@@ -423,6 +447,8 @@ export interface CardTypeContribution {
   privacy?: boolean;
   /** 可选：卡片消息总线公共规范契约 */
   busContract?: CardBusContract;
+  /** 可选：云同步能力声明（缺省时按可勾选、默认不勾选处理） */
+  sync?: CardSyncSpec;
   typeId: string;
   title: string;
   description?: string;

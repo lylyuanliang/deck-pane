@@ -1,7 +1,8 @@
 // 新建卡片画廊弹窗：核心卡片与扩展卡片（内置扩展 + 插件扩展）选择
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CORE_CARD_TEMPLATES, isDuplicateUniqueCard } from "../shared/cardTemplates";
 import { isActiveBusContract, isBusSupportedCard, useBusTypeIds } from "../shared/cardBus";
+import { syncGetStatus } from "../shared/syncIpc";
 import { BusBadge } from "./BusBadge";
 import type { BuiltinCardTemplate } from "../shared/cardTemplates";
 import type { LoadedPlugin } from "../shared/ipc";
@@ -47,7 +48,30 @@ export function CardGalleryModal({
 }: Props) {
   const [customTitle, setCustomTitle] = useState("");
   const [creationError, setCreationError] = useState(false);
+  const [stagedCardCount, setStagedCardCount] = useState(0);
   const busTypeIds = useBusTypeIds(open, plugins);
+
+  // 画廊打开时轻量查询缺失插件的云端卡片数；失败或预览环境降级时静默忽略
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    let cancelled = false;
+    setStagedCardCount((prev) => (prev === 0 ? prev : 0));
+    void syncGetStatus()
+      .then((status) => {
+        if (cancelled) return;
+        const staged = Array.isArray(status?.stagedCards) ? status.stagedCards : [];
+        // 无暂存卡片时不触发额外状态更新，避免干扰已有关闭/打开流程
+        if (staged.length > 0) {
+          setStagedCardCount(staged.length);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   if (!open) {
     return null;
@@ -109,6 +133,29 @@ export function CardGalleryModal({
             ×
           </button>
         </div>
+
+        {stagedCardCount > 0 && (
+          <div
+            data-testid="gallery-staged-sync-banner"
+            className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 border td-border-soft td-surface-item"
+          >
+            <span className="text-xs text-[var(--td-text-primary)]">
+              云端有 {stagedCardCount} 张卡片需要安装对应插件
+            </span>
+            <button
+              type="button"
+              data-testid="gallery-staged-sync-link"
+              onClick={() => {
+                void import("../shared/ipc")
+                  .then((mod) => mod.openSettingsWindow("sync"))
+                  .catch(() => {});
+              }}
+              className="px-2.5 py-1 rounded-lg td-surface-hover border td-border-soft text-[0.6875rem] text-[var(--td-text-primary)] shrink-0"
+            >
+              前往云同步
+            </button>
+          </div>
+        )}
 
         <input
           type="text"

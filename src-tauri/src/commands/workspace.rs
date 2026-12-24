@@ -266,6 +266,7 @@ pub fn load_settings_from_paths(paths: &DataPaths) -> Result<DockSettingsData, S
     settings.privacy.protection = normalize_protection_map(&settings.privacy.protection)
         .into_iter()
         .collect();
+    settings.sync.normalize();
     // 一次性为升级的老用户开启 builtin.ai，写入标记后不再覆盖用户后续手动禁用
     let mut needs_save = false;
     if !settings.ai_builtin_migrated {
@@ -298,6 +299,7 @@ pub fn save_settings_to_paths(
     normalized.privacy.protection = normalize_protection_map(&normalized.privacy.protection)
         .into_iter()
         .collect();
+    normalized.sync.normalize();
     let encoded = serde_json::to_string_pretty(&normalized).map_err(|e| e.to_string())?;
     atomic_write_with_snapshots(
         &settings_path,
@@ -362,6 +364,7 @@ pub fn save_cards(
     state
         .cards_rev
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    state.sync.mark_dirty();
     let _ = app.emit("state:cards-updated", &cards);
     Ok(())
 }
@@ -423,6 +426,7 @@ pub fn patch_card(
         .cards_rev
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         + 1;
+    state.sync.mark_dirty();
     let _ = app.emit(
         "state:card-patched",
         serde_json::json!({
@@ -548,6 +552,7 @@ pub fn save_settings(
         crate::sync_clipboard_watcher(&app);
     }
 
+    state.sync.mark_dirty();
     let _ = app.emit("state:settings-updated", &settings);
     Ok(())
 }
@@ -594,6 +599,7 @@ pub fn save_note(
             .map_err(|_| "随笔存储锁已损坏".to_string())?;
         guard.save_note(&id, &title, &tags, &body)?
     };
+    state.sync.mark_dirty();
     let _ = app.emit("state:notes-updated", ());
     Ok(meta)
 }

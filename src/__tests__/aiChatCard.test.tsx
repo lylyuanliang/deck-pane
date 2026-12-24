@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiChatCard } from "../components/AiChatCard";
 import type {
+  AiActiveTurnSnapshot,
   AiConfirmRequest,
   AiMessage,
   AiOpenSessionPayload,
@@ -32,6 +33,7 @@ const aiIpcMocks = vi.hoisted(() => ({
   aiListProviders: vi.fn<() => Promise<AiProviderSummary[]>>(),
   aiListSessions: vi.fn<(includeEphemeral?: boolean) => Promise<AiSession[]>>(),
   aiGetSessionMessages: vi.fn<(sessionId: string) => Promise<AiMessage[]>>(),
+  aiGetActiveTurn: vi.fn<(sessionId: string) => Promise<AiActiveTurnSnapshot | null>>(),
   aiCreateSession: vi.fn<(title?: string) => Promise<AiSession>>(),
   aiDeleteSession: vi.fn<(sessionId: string) => Promise<void>>(),
   aiCompactSession: vi.fn<(sessionId: string) => Promise<AiSession>>(),
@@ -155,6 +157,7 @@ describe("AiChatCard", () => {
     aiIpcMocks.aiListProviders.mockResolvedValue([makeProvider()]);
     aiIpcMocks.aiListSessions.mockResolvedValue([makeSession()]);
     aiIpcMocks.aiGetSessionMessages.mockResolvedValue([]);
+    aiIpcMocks.aiGetActiveTurn.mockResolvedValue(null);
     aiIpcMocks.aiCompactSession.mockImplementation(async (sessionId) =>
       makeSession({ id: sessionId, summary: "已压缩摘要" }),
     );
@@ -299,5 +302,188 @@ describe("AiChatCard", () => {
     await waitFor(() => {
       expect(aiIpcMocks.aiCompactSession).toHaveBeenCalledWith("sess-1");
     });
+  });
+
+  it("长耗时工具执行时展示明确的等待阶段与完成提示", async () => {
+    render(<AiChatCard />);
+    await waitFor(() => {
+      expect(eventHandlers.stream).not.toBeNull();
+    });
+
+    act(() => {
+      eventHandlers.stream?.({
+        type: "toolStart",
+        requestId: "req-tool",
+        sessionId: "sess-1",
+        callId: "call-build",
+        typeId: "quick-commands",
+        action: "commands.run",
+        argumentsJson: "{}",
+      });
+    });
+
+    const status = await screen.findByTestId("ai-turn-status");
+    expect(status).toHaveAttribute("data-phase", "running_tool");
+    expect(status).toHaveTextContent("正在执行「快捷命令 · 运行命令」…");
+    expect(status).toHaveTextContent("等待脚本返回结果");
+    expect(status).toHaveTextContent("关闭放大预览不会中断");
+    expect(screen.getByTestId("ai-turn-elapsed")).toHaveTextContent("已等待");
+
+    act(() => {
+      eventHandlers.stream?.({
+        type: "toolResult",
+        requestId: "req-tool",
+        sessionId: "sess-1",
+        callId: "call-build",
+        typeId: "quick-commands",
+        action: "commands.run",
+        ok: true,
+        summary: "构建成功",
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("ai-turn-status")).toHaveAttribute(
+        "data-phase",
+        "waiting_after_tools",
+      );
+    });
+    expect(screen.getByTestId("ai-turn-status")).toHaveTextContent(
+      "工具已执行完成，正在等待模型继续…",
+    );
+    // 工具已返回、模型尚未继续输出时不应留下空白流式气泡或游标
+    expect(screen.queryByTestId("ai-streaming-cursor")).not.toBeInTheDocument();
+    expect(screen.getByText("quick-commands.commands.run")).toBeInTheDocument();
+  });
+
+  it("放大预览关闭重挂载后仍恢复工具执行提示与最终回复", async () => {
+    const now = Date.now();
+    aiIpcMocks.aiGetActiveTurn.mockResolvedValue({
+      requestId: "req-restore",
+      sessionId: "sess-1",
+      phase: "running_tool",
+      content: "",
+      startedAt: now - 180_000,
+      phaseStartedAt: now - 120_000,
+      activeTool: {
+        callId: "call-build",
+        typeId: "quick-commands",
+        action: "commands.run",
+        startedAt: now - 120_000,
+      },
+      pendingConfirm: null,
+      completedToolCount: 0,
+    });
+    const baseHistory: AiMessage[] = [
+      {
+        id: "u-1",
+        sessionId: "sess-1",
+        seq: 1,
+        role: "user",
+        content: "打包",
+        toolCallsJson: null,
+        attachmentsJson: null,
+        toolCallId: null,
+        tokenEst: 2,
+        createdAt: now - 180_000,
+      },
+      {
+        id: "a-1",
+        sessionId: "sess-1",
+        seq: 2,
+        role: "assistant",
+        content: "",
+        toolCallsJson: JSON.stringify([
+          {
+            callId: "call-build",
+            toolName: "quick_commands__commands_run",
+            typeId: "quick-commands",
+            action: "commands.run",
+            argumentsJson: "{}",
+          },
+        ]),
+        attachmentsJson: null,
+        toolCallId: null,
+        tokenEst: 8,
+        createdAt: now - 179_000,
+      },
+    ];
+    aiIpcMocks.aiGetSessionMessages.mockResolvedValue(baseHistory);
+
+    const { unmount } = render(<AiChatCard />);
+    await waitFor(() => {
+      expect(eventHandlers.stream).not.toBeNull();
+    });
+    const restoredStatus = await screen.findByTestId("ai-turn-status");
+    expect(restoredStatus).toHaveAttribute("data-phase", "running_tool");
+    expect(restoredStatus).toHaveTextContent("正在执行「快捷命令 · 运行命令」…");
+    expect(restoredStatus).toHaveTextContent("等待脚本返回结果");
+    expect(screen.getByRole("button", { name: "停止生成" })).toBeInTheDocument();
+
+    // 工具完成后，消息从数据库同步刷新，状态切到等待模型继续
+    const withToolResult: AiMessage[] = [
+      ...baseHistory,
+      {
+        id: "t-1",
+        sessionId: "sess-1",
+        seq: 3,
+        role: "tool",
+        content: JSON.stringify({ ok: true, summary: "构建成功" }),
+        toolCallsJson: null,
+        attachmentsJson: null,
+        toolCallId: "call-build",
+        tokenEst: 8,
+        createdAt: now - 10_000,
+      },
+    ];
+    aiIpcMocks.aiGetSessionMessages.mockResolvedValue(withToolResult);
+    await act(async () => {
+      eventHandlers.stream?.({
+        type: "toolResult",
+        requestId: "req-restore",
+        sessionId: "sess-1",
+        callId: "call-build",
+        typeId: "quick-commands",
+        action: "commands.run",
+        ok: true,
+        summary: "构建成功",
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("ai-turn-status")).toHaveAttribute(
+        "data-phase",
+        "waiting_after_tools",
+      );
+    });
+
+    // 模型最终回复已写入 DB，done 事件后直接按 DB 真值刷新
+    const finalHistory: AiMessage[] = [
+      ...withToolResult,
+      {
+        id: "a-final",
+        sessionId: "sess-1",
+        seq: 4,
+        role: "assistant",
+        content: "打包已完成，产物在 dist-dev。",
+        toolCallsJson: null,
+        attachmentsJson: null,
+        toolCallId: null,
+        tokenEst: 20,
+        createdAt: now,
+      },
+    ];
+    aiIpcMocks.aiGetSessionMessages.mockResolvedValue(finalHistory);
+    await act(async () => {
+      eventHandlers.stream?.({
+        type: "done",
+        requestId: "req-restore",
+        sessionId: "sess-1",
+        messageId: "a-final",
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByText("打包已完成，产物在 dist-dev。")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("ai-turn-status")).not.toBeInTheDocument();
+    unmount();
   });
 });

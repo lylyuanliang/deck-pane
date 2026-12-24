@@ -14,7 +14,8 @@
         "entry": "",
         "rendering": "native",
         "unique": true,
-        "defaultSize": { "width": 384, "height": 480 }
+        "defaultSize": { "width": 384, "height": 480 },
+        "sync": { "syncable": false, "defaultEnabled": false }
       }
     ]
   }

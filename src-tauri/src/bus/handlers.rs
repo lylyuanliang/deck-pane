@@ -143,6 +143,7 @@ fn persist_and_emit_patched_card(
     updated_card: &Value,
 ) -> Result<u64, (BusErrorCode, String, Option<Value>)> {
     save_cards_to_paths(&state.paths, cards).map_err(handler_err)?;
+    state.sync.mark_dirty();
     let rev = state.cards_rev.fetch_add(1, Ordering::Relaxed) + 1;
     let _ = app.emit(
         "state:card-patched",
@@ -569,6 +570,7 @@ fn handle_notes(
                     .save_note(&id, title, &tags, body)
                     .map_err(handler_err)?
             };
+            state.sync.mark_dirty();
             let _ = app.emit("state:notes-updated", ());
             emit_internal_event(
                 app,
@@ -602,6 +604,7 @@ fn handle_notes(
                     .save_note(&existing.id, &existing.title, &existing.tags, &next_body)
                     .map_err(handler_err)?
             };
+            state.sync.mark_dirty();
             let _ = app.emit("state:notes-updated", ());
             emit_internal_event(
                 app,
@@ -639,6 +642,7 @@ fn handle_notes(
                     .save_note(&existing.id, next_title, &next_tags, next_body)
                     .map_err(handler_err)?
             };
+            state.sync.mark_dirty();
             let _ = app.emit("state:notes-updated", ());
             emit_internal_event(
                 app,
@@ -661,6 +665,7 @@ fn handle_notes(
                 guard.delete_note(id).map_err(handler_err)?
             };
             if deleted {
+                state.sync.mark_dirty();
                 let _ = app.emit("state:notes-updated", ());
             }
             Ok(json!({ "deleted": deleted }))
@@ -1032,6 +1037,7 @@ fn handle_reminder_board(
                     })
                     .map_err(handler_err)?
             };
+            state.sync.mark_dirty();
             let _ = app.emit("state:reminders-updated", ());
             state.reminder_wakeup.notify_one();
             emit_internal_event(
@@ -1115,6 +1121,7 @@ fn handle_reminder_board(
                 .lock()
                 .map_err(|_| handler_err("提醒存储锁失效"))?;
             store.delete(id).map_err(handler_err)?;
+            state.sync.mark_dirty();
             let _ = app.emit("state:reminders-updated", ());
             Ok(json!({ "deleted": true }))
         }

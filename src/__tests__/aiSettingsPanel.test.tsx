@@ -327,6 +327,23 @@ describe("AiSettingsPanel", () => {
     });
   });
 
+  it("切换 AI 任务完成提醒开关后调用 aiSaveSettings 并写入 notifyOnTurnComplete", async () => {
+    mockAiGetSettings.mockResolvedValue(
+      makeSettings({ notifyOnTurnComplete: true }),
+    );
+    render(<AiSettingsPanel />);
+    const toggle = await screen.findByTestId("ai-notify-turn-complete-switch");
+    expect(toggle).toBeChecked();
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(mockAiSaveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ notifyOnTurnComplete: false }),
+      );
+    });
+  });
+
   it("展示正式与临时历史会话列表，支持单条删除与二次确认清空全部", async () => {
     render(<AiSettingsPanel />);
     const historyList = await screen.findByTestId("ai-history-list");

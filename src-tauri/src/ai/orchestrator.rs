@@ -24,6 +24,7 @@ use crate::ai::tools;
 use crate::ai::tools::BuiltTools;
 use crate::ai::tools::ToolDefinition;
 use crate::ai::tools::DESCRIBE_CARD_TOOL_NAME;
+use crate::ai::turn_notify::publish_ai_turn_terminal;
 use crate::ai::types::validate_image_attachments;
 use crate::ai::types::AiConfirmRequest;
 use crate::ai::types::AiImageAttachment;
@@ -309,6 +310,10 @@ async fn await_confirm_with_cancel(
 }
 
 /// 将持久化消息转换为 Provider 消息列表（仅保留最新 2 轮 `user` 消息的完整图片附件）
+///
+/// 同时做协议级自愈：若历史中存在 assistant `tool_calls` 但缺少对应 `tool` 回复
+/// （典型场景：工具执行期间应用被强杀/崩溃，结果未落盘），在下一轮发送前为缺失调用
+/// 补入明确说明“工具调用被中断”的合成工具结果，并丢弃孤儿 `tool` 消息，避免服务商 400。
 pub fn messages_to_provider_history(messages: &[AiMessage]) -> Vec<ProviderChatMessage> {
     let user_indices: Vec<usize> = messages
         .iter()
@@ -320,32 +325,86 @@ pub fn messages_to_provider_history(messages: &[AiMessage]) -> Vec<ProviderChatM
     } else {
         0
     };
-    messages
-        .iter()
-        .enumerate()
-        .map(|(idx, msg)| {
-            let tool_calls = msg
-                .tool_calls_json
-                .as_deref()
-                .and_then(|raw| serde_json::from_str::<Vec<AiToolCallRecord>>(raw).ok())
-                .unwrap_or_default();
-            let images = if msg.role == "user" && idx >= keep_from_idx {
-                msg.attachments_json
-                    .as_deref()
-                    .and_then(|raw| serde_json::from_str::<Vec<AiImageAttachment>>(raw).ok())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            ProviderChatMessage {
-                role: msg.role.clone(),
-                content: msg.content.clone(),
-                tool_calls,
-                tool_call_id: msg.tool_call_id.clone(),
-                images,
+
+    fn flush_interrupted_calls(
+        history: &mut Vec<ProviderChatMessage>,
+        pending_call_ids: &mut Vec<String>,
+    ) {
+        if pending_call_ids.is_empty() {
+            return;
+        }
+        let payload =
+            json!({ "ok": false, "error": crate::ai::types::INTERRUPTED_TOOL_MSG }).to_string();
+        for call_id in pending_call_ids.drain(..) {
+            history.push(ProviderChatMessage {
+                role: "tool".to_string(),
+                content: payload.clone(),
+                tool_calls: Vec::new(),
+                tool_call_id: Some(call_id),
+                images: Vec::new(),
+            });
+        }
+    }
+
+    let mut history: Vec<ProviderChatMessage> = Vec::with_capacity(messages.len());
+    let mut pending_call_ids: Vec<String> = Vec::new();
+    for (idx, msg) in messages.iter().enumerate() {
+        if msg.role == "tool" {
+            let tool_call_id = msg.tool_call_id.as_deref().unwrap_or("");
+            if let Some(pos) = pending_call_ids
+                .iter()
+                .position(|pending_id| pending_id == tool_call_id)
+            {
+                pending_call_ids.remove(pos);
+                history.push(ProviderChatMessage {
+                    role: "tool".to_string(),
+                    content: msg.content.clone(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: msg.tool_call_id.clone(),
+                    images: Vec::new(),
+                });
+            } else if !pending_call_ids.is_empty() {
+                // 不匹配当前待回复集合的 tool 不能插在未完成轮次中间，先补齐缺失结果
+                flush_interrupted_calls(&mut history, &mut pending_call_ids);
             }
-        })
-        .collect()
+            // 无对应 assistant tool_calls 的孤儿 tool 消息直接丢弃，避免另一类协议 400
+            continue;
+        }
+
+        if !pending_call_ids.is_empty() {
+            flush_interrupted_calls(&mut history, &mut pending_call_ids);
+        }
+
+        let tool_calls = msg
+            .tool_calls_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Vec<AiToolCallRecord>>(raw).ok())
+            .unwrap_or_default();
+        let images = if msg.role == "user" && idx >= keep_from_idx {
+            msg.attachments_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Vec<AiImageAttachment>>(raw).ok())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if msg.role == "assistant" && !tool_calls.is_empty() {
+            for call in &tool_calls {
+                if !call.call_id.is_empty() && !pending_call_ids.contains(&call.call_id) {
+                    pending_call_ids.push(call.call_id.clone());
+                }
+            }
+        }
+        history.push(ProviderChatMessage {
+            role: msg.role.clone(),
+            content: msg.content.clone(),
+            tool_calls,
+            tool_call_id: msg.tool_call_id.clone(),
+            images,
+        });
+    }
+    flush_interrupted_calls(&mut history, &mut pending_call_ids);
+    history
 }
 
 /// 判断循环轮次是否未超出 `MAX_TOOL_ROUNDS`
@@ -635,14 +694,18 @@ async fn execute_tool_call(
             provider_name: params.provider.name.clone(),
             is_local_model: params.provider.kind.is_local(),
         };
+        runtime.set_waiting_confirm(&params.request_id, req.clone());
         if let Err(err) = app.emit(CONFIRM_EVENT_NAME, &req) {
             runtime.drop_confirm(&confirm_id);
+            runtime.clear_pending_confirm(&params.request_id);
             let msg = format!("推送确认请求失败，未执行该操作：{err}");
             return Some((false, json!({ "ok": false, "error": msg }).to_string(), msg));
         }
         let timeout = Duration::from_secs(CONFIRM_TIMEOUT_SECS);
         let approved =
-            await_confirm_with_cancel(runtime, &confirm_id, rx, timeout, cancel_rx).await?;
+            await_confirm_with_cancel(runtime, &confirm_id, rx, timeout, cancel_rx).await;
+        runtime.clear_pending_confirm(&params.request_id);
+        let approved = approved?;
         if !approved {
             let err_json = json!({ "ok": false, "error": CONFIRM_DENIED_MSG }).to_string();
             return Some((false, err_json, CONFIRM_DENIED_MSG.to_string()));
@@ -704,7 +767,10 @@ pub async fn run_chat_turn(
     runtime: Arc<AiRuntime>,
     params: ChatTurnParams,
 ) -> Result<(), String> {
-    let mut cancel_rx = runtime.register_stream(&params.request_id);
+    let turn_started_ms = now_millis();
+    let mut tool_call_count: usize = 0;
+    let session_has_active_stream = runtime.has_active_stream_for_session(&params.session_id);
+    let mut cancel_rx = runtime.register_stream(&params.request_id, &params.session_id);
     let _guard = StreamGuard {
         runtime: runtime.as_ref(),
         request_id: params.request_id.clone(),
@@ -730,6 +796,11 @@ pub async fn run_chat_turn(
         )
     };
 
+    if !session_has_active_stream {
+        params
+            .store
+            .repair_interrupted_tool_calls(&params.session_id)?;
+    }
     let mut session = params
         .store
         .get_session(&params.session_id)?
@@ -871,6 +942,7 @@ pub async fn run_chat_turn(
         if *cancel_rx.borrow() {
             return Ok(());
         }
+        runtime.begin_model_round(&params.request_id);
         let active: Vec<AiMessage> = messages
             .iter()
             .filter(|m| m.seq > session.summary_upto_seq)
@@ -888,6 +960,7 @@ pub async fn run_chat_turn(
             &provider_tools,
             &mut cancel_rx,
             |delta| {
+                runtime.record_turn_text(&params.request_id, &delta);
                 emitter.send(AiStreamEvent::TextDelta {
                     request_id: params.request_id.clone(),
                     session_id: params.session_id.clone(),
@@ -900,6 +973,19 @@ pub async fn run_chat_turn(
             Ok(res) => res,
             Err(err) => {
                 emitter.error(&err);
+                let duration_ms = now_millis().saturating_sub(turn_started_ms).max(0) as u64;
+                publish_ai_turn_terminal(
+                    &app,
+                    &params.session_id,
+                    &params.request_id,
+                    &session.title,
+                    false,
+                    duration_ms,
+                    tool_call_count,
+                    "",
+                    params.settings.notify_on_turn_complete,
+                )
+                .await;
                 return Err(err);
             }
         };
@@ -922,6 +1008,19 @@ pub async fn run_chat_turn(
                 session_id: params.session_id.clone(),
                 message_id: saved.id,
             });
+            let duration_ms = now_millis().saturating_sub(turn_started_ms).max(0) as u64;
+            publish_ai_turn_terminal(
+                &app,
+                &params.session_id,
+                &params.request_id,
+                &session.title,
+                true,
+                duration_ms,
+                tool_call_count,
+                &turn.content,
+                params.settings.notify_on_turn_complete,
+            )
+            .await;
             return Ok(());
         }
 
@@ -953,11 +1052,17 @@ pub async fn run_chat_turn(
                 );
                 return Ok(());
             }
+            tool_call_count = tool_call_count.saturating_add(1);
             // 严禁使用 call.type_id / call.action 粗糙拆分，必须按 tool_name 精确反查唯一真值
             let Some(tool_def) = lookup_tool(&built.tools, &call.tool_name) else {
                 let msg = format!("未找到已授权的工具「{}」，已拒绝执行。", call.tool_name);
+                runtime.set_running_tool(
+                    &params.request_id,
+                    &call.call_id,
+                    "unknown",
+                    &call.tool_name,
+                );
                 emitter.tool_start(call, "unknown", &call.tool_name);
-                emitter.tool_result(&call.call_id, "unknown", &call.tool_name, false, &msg);
                 let payload = json!({ "ok": false, "error": msg }).to_string();
                 save_tool_msg(
                     &params.store,
@@ -966,8 +1071,16 @@ pub async fn run_chat_turn(
                     &payload,
                     &mut messages,
                 )?;
+                emitter.tool_result(&call.call_id, "unknown", &call.tool_name, false, &msg);
+                runtime.complete_tool(&params.request_id);
                 continue;
             };
+            runtime.set_running_tool(
+                &params.request_id,
+                &call.call_id,
+                &tool_def.type_id,
+                &tool_def.action,
+            );
             emitter.tool_start(call, &tool_def.type_id, &tool_def.action);
             let Some((ok, tool_out, summary)) = execute_tool_call(
                 &app,
@@ -988,13 +1101,6 @@ pub async fn run_chat_turn(
                 );
                 return Ok(());
             };
-            emitter.tool_result(
-                &call.call_id,
-                &tool_def.type_id,
-                &tool_def.action,
-                ok,
-                &summary,
-            );
             save_tool_msg(
                 &params.store,
                 &params.session_id,
@@ -1002,12 +1108,33 @@ pub async fn run_chat_turn(
                 &tool_out,
                 &mut messages,
             )?;
+            emitter.tool_result(
+                &call.call_id,
+                &tool_def.type_id,
+                &tool_def.action,
+                ok,
+                &summary,
+            );
+            runtime.complete_tool(&params.request_id);
         }
         round = round.saturating_add(1);
     }
 
     let msg = format!("连续工具调用已达上限（{MAX_TOOL_ROUNDS} 轮），已中止以防死循环");
     emitter.error(&msg);
+    let duration_ms = now_millis().saturating_sub(turn_started_ms).max(0) as u64;
+    publish_ai_turn_terminal(
+        &app,
+        &params.session_id,
+        &params.request_id,
+        &session.title,
+        false,
+        duration_ms,
+        tool_call_count,
+        "",
+        params.settings.notify_on_turn_complete,
+    )
+    .await;
     Err(msg)
 }
 
@@ -1383,5 +1510,124 @@ mod tests {
         assert_eq!(history[2].images.len(), 1);
         assert!(history[3].images.is_empty());
         assert_eq!(history[4].images.len(), 1);
+    }
+
+    fn make_history_msg(
+        seq: i64,
+        role: &str,
+        content: &str,
+        tool_calls_json: Option<&str>,
+        tool_call_id: Option<&str>,
+    ) -> AiMessage {
+        AiMessage {
+            id: format!("m-{seq}"),
+            session_id: "s1".to_string(),
+            seq,
+            role: role.to_string(),
+            content: content.to_string(),
+            tool_calls_json: tool_calls_json.map(str::to_string),
+            tool_call_id: tool_call_id.map(str::to_string),
+            token_est: 0,
+            created_at: seq * 100,
+            attachments_json: None,
+        }
+    }
+
+    fn make_tool_call(call_id: &str) -> AiToolCallRecord {
+        AiToolCallRecord {
+            call_id: call_id.to_string(),
+            tool_name: "quick_commands__commands_run".to_string(),
+            type_id: "quick-commands".to_string(),
+            action: "commands.run".to_string(),
+            arguments_json: "{}".to_string(),
+        }
+    }
+
+    #[test]
+    fn messages_to_provider_history_backfills_interrupted_tool_call_before_next_user() {
+        let calls_json = serde_json::to_string(&vec![make_tool_call("call-interrupted")]).unwrap();
+        let msgs = vec![
+            make_history_msg(1, "user", "运行构建", None, None),
+            make_history_msg(2, "assistant", "", Some(&calls_json), None),
+            make_history_msg(3, "user", "处理到哪一步了", None, None),
+        ];
+
+        let history = messages_to_provider_history(&msgs);
+        assert_eq!(history.len(), 4, "缺失的 tool 回复必须在 user 前补齐");
+        assert_eq!(history[0].role, "user");
+        assert_eq!(history[1].role, "assistant");
+        assert_eq!(history[1].tool_calls.len(), 1);
+        assert_eq!(history[2].role, "tool");
+        assert_eq!(history[2].tool_call_id.as_deref(), Some("call-interrupted"));
+        let payload: Value =
+            serde_json::from_str(&history[2].content).expect("合成结果为合法 JSON");
+        assert_eq!(payload["ok"], json!(false));
+        assert!(
+            payload["error"]
+                .as_str()
+                .is_some_and(|text| text.contains("中断")),
+            "合成工具结果应明确说明调用被中断"
+        );
+        assert_eq!(history[3].role, "user");
+        assert_eq!(history[3].content, "处理到哪一步了");
+    }
+
+    #[test]
+    fn messages_to_provider_history_backfills_only_missing_calls_in_partial_round() {
+        let calls_json = serde_json::to_string(&vec![
+            make_tool_call("call-a"),
+            make_tool_call("call-b"),
+            make_tool_call("call-c"),
+        ])
+        .unwrap();
+        let msgs = vec![
+            make_history_msg(1, "user", "一次执行三个工具", None, None),
+            make_history_msg(2, "assistant", "", Some(&calls_json), None),
+            make_history_msg(3, "tool", "A 的真实结果", None, Some("call-a")),
+            make_history_msg(4, "tool", "C 的真实结果", None, Some("call-c")),
+            make_history_msg(5, "user", "继续", None, None),
+        ];
+
+        let history = messages_to_provider_history(&msgs);
+        assert_eq!(history.len(), 6);
+        assert_eq!(history[0].role, "user");
+        assert_eq!(history[1].role, "assistant");
+        assert_eq!(history[2].tool_call_id.as_deref(), Some("call-a"));
+        assert_eq!(history[2].content, "A 的真实结果");
+        assert_eq!(history[3].tool_call_id.as_deref(), Some("call-c"));
+        assert_eq!(history[3].content, "C 的真实结果");
+        assert_eq!(history[4].role, "tool");
+        assert_eq!(history[4].tool_call_id.as_deref(), Some("call-b"));
+        assert!(history[4].content.contains("中断"));
+        assert_eq!(history[5].role, "user");
+    }
+
+    #[test]
+    fn messages_to_provider_history_drops_orphan_tool_and_keeps_complete_round() {
+        let calls_json = serde_json::to_string(&vec![make_tool_call("call-ok")]).unwrap();
+        let msgs = vec![
+            make_history_msg(1, "user", "开始", None, None),
+            make_history_msg(2, "assistant", "", Some(&calls_json), None),
+            make_history_msg(3, "tool", "真实工具结果", None, Some("call-ok")),
+            make_history_msg(4, "assistant", "完成", None, None),
+            make_history_msg(5, "user", "下一轮", None, None),
+            make_history_msg(6, "tool", "孤儿旧工具结果", None, Some("stale-call")),
+            make_history_msg(7, "user", "再下一轮", None, None),
+        ];
+
+        let history = messages_to_provider_history(&msgs);
+        assert_eq!(history.len(), 6);
+        assert_eq!(history[2].role, "tool");
+        assert_eq!(history[2].tool_call_id.as_deref(), Some("call-ok"));
+        assert_eq!(history[2].content, "真实工具结果");
+        assert!(
+            history
+                .iter()
+                .all(|msg| msg.tool_call_id.as_deref() != Some("stale-call")),
+            "不属于待回复 tool_calls 的孤儿 tool 消息必须丢弃"
+        );
+        assert_eq!(history[3].content, "完成");
+        assert_eq!(history[4].content, "下一轮");
+        assert_eq!(history[5].content, "再下一轮");
     }
 }

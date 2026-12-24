@@ -23,6 +23,7 @@ use crate::ai::providers;
 use crate::ai::secrets::AiSecretsStore;
 use crate::ai::store::AiStore;
 use crate::ai::types::validate_image_attachments;
+use crate::ai::types::AiActiveTurnSnapshot;
 use crate::ai::types::AiImageAttachment;
 use crate::ai::types::AiMessage;
 use crate::ai::types::AiModelInfo;
@@ -516,8 +517,22 @@ pub fn ai_create_session(
 pub fn ai_get_session_messages(
     session_id: String,
     state: State<'_, AppState>,
+    runtime: State<'_, Arc<AiRuntime>>,
 ) -> Result<Vec<AiMessage>, String> {
-    ai_store(&state).list_messages(&session_id)
+    let store = ai_store(&state);
+    if !runtime.has_active_stream_for_session(&session_id) {
+        let _ = store.repair_interrupted_tool_calls(&session_id);
+    }
+    store.list_messages(&session_id)
+}
+
+/// 读取指定会话当前活跃回合快照（阶段、开始时间、当前工具、待确认请求）
+#[tauri::command]
+pub fn ai_get_active_turn(
+    session_id: String,
+    runtime: State<'_, Arc<AiRuntime>>,
+) -> Option<AiActiveTurnSnapshot> {
+    runtime.active_turn_for_session(&session_id)
 }
 
 /// 删除指定会话及其级联消息

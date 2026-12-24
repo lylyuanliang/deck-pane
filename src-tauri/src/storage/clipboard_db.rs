@@ -123,6 +123,16 @@ impl ClipboardDb {
         (self.max_text_entries, self.max_image_entries)
     }
 
+    /// 仅供 crate 内云同步桥接读取 SQLite 连接（不暴露到模块外）
+    pub(crate) fn sync_connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// 当前生效的文本类剪贴板本地保留上限（供同步落盘后执行本地配额淘汰）
+    pub(crate) fn sync_text_limit(&self) -> i64 {
+        self.max_text_entries
+    }
+
     /// 更新文本与图片保留上限并持久化到元数据表，立即按新配额裁剪未星标条目（返回实际删除行数与孤儿图片列表）
     pub fn set_limits(
         &mut self,

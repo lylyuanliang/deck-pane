@@ -51,6 +51,8 @@ npm run tauri build    # 构建 Release 可执行文件与 NSIS 安装包
 .\scripts\build_local.ps1 -CleanRelease -StopRunningApp
 ```
 
+`-StopRunningApp` 只关闭当前仓库构建目录（`src-tauri\target`、`dist-dev`、`dist-release`）中的 Deck Pane 实例，不会结束已安装版或其他目录中的进程。
+
 ## 主题预览
 
 | 自适应通透玻璃 | 极简无框雪镜 | 机械轮转舞台 |

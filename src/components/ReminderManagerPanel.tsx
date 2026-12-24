@@ -15,6 +15,7 @@ import { actionOccurrenceAt } from "../shared/reminderOccurrence";
 import type { ReminderView } from "../shared/ipc";
 import { useTodoSources } from "../shared/todoSources";
 import type { CardInstance } from "../shared/types";
+import { ReminderSourceIcon } from "./ReminderSourceIcon";
 
 type Filter = "all" | "pending" | "paused";
 
@@ -96,6 +97,9 @@ export function ReminderManagerPanel({
 
   const sourceLabel = useCallback(
     (view: ReminderView) => {
+      if (view.sourceKind === "ai") {
+        return "AI 助手";
+      }
       const explicitName = view.sourceName?.trim();
       if (explicitName) {
         return explicitName;
@@ -229,17 +233,37 @@ export function ReminderManagerPanel({
             }}
           >
             <span
-              className="shrink-0 rounded-[5px] px-1.5 py-0.5 text-[0.5625rem]"
-              title={view.producerCardId}
+              className="inline-flex shrink-0 items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[0.5625rem]"
+              title={view.sourceKind === "ai" ? "内置 AI 助手通知" : view.producerCardId}
               style={{
                 background:
                   view.sourceKind === "external"
                     ? "color-mix(in srgb, var(--td-accent) 18%, transparent)"
                     : "rgb(var(--td-accent-rgb) / 0.12)",
-                color: "var(--td-accent)",
+                color:
+                  view.sourceKind === "external"
+                    ? "var(--td-warning)"
+                    : "var(--td-accent)",
               }}
             >
-              {view.sourceKind === "external" ? `外部·${sourceLabel(view)}` : sourceLabel(view)}
+              {(view.sourceKind === "ai" ||
+                view.sourceKind === "external" ||
+                view.sourceKind === "plugin") && (
+                <ReminderSourceIcon
+                  tone={
+                    view.sourceKind === "external"
+                      ? "external"
+                      : view.sourceKind === "plugin"
+                        ? "plugin"
+                        : "ai"
+                  }
+                />
+              )}
+              <span>
+                {view.sourceKind === "external"
+                  ? `外部·${sourceLabel(view)}`
+                  : sourceLabel(view)}
+              </span>
             </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[0.6875rem] font-medium">{view.title}</span>
