@@ -1017,7 +1017,7 @@ export function CardShell({
           data-testid="shaped-hover-toolbar"
           data-hit-region={shapedToolbarInteractive ? "card" : undefined}
           onMouseDown={handleHeaderMouseDown}
-          className={`absolute z-30 w-max max-w-[min(320px,92vw)] transition-opacity ${shapedVerticalAnchor} ${shapedHorizontalAnchor} ${
+          className={`absolute z-30 w-max max-w-[min(320px,92vw)] transition-opacity select-none ${shapedVerticalAnchor} ${shapedHorizontalAnchor} ${
             shapedToolbarInteractive
               ? "opacity-100 pointer-events-auto"
               : "opacity-0 pointer-events-none"
@@ -1032,7 +1032,7 @@ export function CardShell({
           data-testid={isShaped ? "shaped-hover-toolbar" : undefined}
           data-hit-region={isShaped && shapedToolbarInteractive ? "card" : undefined}
           onMouseDown={isEmbedded ? undefined : handleHeaderMouseDown}
-          className={`flex items-center justify-between gap-2 shrink-0 ${
+          className={`flex items-center justify-between gap-2 shrink-0 select-none ${
             isEmbedded ? "px-2.5 pt-2 pb-1" : "px-3.5"
           } ${
             isCollapsed ? "py-2.5" : isEmbedded ? "" : "pt-3 pb-2"
