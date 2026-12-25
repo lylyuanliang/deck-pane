@@ -191,13 +191,13 @@ pub fn is_fullscreen_busy() -> bool {
     false
 }
 
-/// 判断当前是否允许触发边缘抽屉（桌面壁纸态激活或开启全屏免打扰且处于全屏忙碌状态时抑制触发）
+/// 判断当前是否允许触发边缘唤起（仅看物理事实：开启全屏免打扰且处于全屏忙碌态，或屏幕无可见外部应用窗口时抑制触发）
 pub fn should_trigger_edge_handle(
-    desktop_active: bool,
     fullscreen_quiet: bool,
     fullscreen_busy: bool,
+    has_visible_app: bool,
 ) -> bool {
-    !desktop_active && !(fullscreen_quiet && fullscreen_busy)
+    has_visible_app && !(fullscreen_quiet && fullscreen_busy)
 }
 
 /// 将边缘悬停防抖时间夹紧到安全范围（20ms ~ 2000ms）
@@ -224,7 +224,7 @@ mod native_edge {
     use super::{
         is_fullscreen_busy, normalize_hover_debounce_ms, should_trigger_edge_handle, ScreenRect,
     };
-    use crate::win32::foreground_hook::query_foreground_is_desktop_with;
+    use crate::win32::desktop_overlay::has_visible_app_window;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
     use std::sync::{Arc, OnceLock};
     use windows::core::PCWSTR;
@@ -256,7 +256,6 @@ mod native_edge {
 
     struct EdgeWindowState {
         tracking_hover: bool,
-        desktop_active: Arc<AtomicBool>,
         own_desktop_hwnd: isize,
         hover_debounce_ms: Arc<AtomicU64>,
         fullscreen_quiet: Arc<AtomicBool>,
@@ -304,13 +303,8 @@ mod native_edge {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut EdgeWindowState;
                 if !ptr.is_null() {
                     let state = &mut *ptr;
-                    // 实时查询真实前台窗口并回写缓存，彻底免疫瞬态 NULL 事件或丢失的 WinEvent 通知
-                    let live_desktop = query_foreground_is_desktop_with(state.own_desktop_hwnd);
-                    state.desktop_active.store(live_desktop, Ordering::Release);
-                    if live_desktop {
-                        state.tracking_hover = false;
-                        return LRESULT(0);
-                    }
+                    // 不再依赖易失真的 cached desktop_active / GetForegroundWindow()；
+                    // 仅负责防抖启动定时器，在到期触发瞬间现查物理窗口状态
                     if !state.tracking_hover {
                         state.tracking_hover = true;
                         let mut tme = TRACKMOUSEEVENT {
@@ -350,11 +344,8 @@ mod native_edge {
                             if state.tracking_hover {
                                 // 触发一次后立即复位追踪标记，防止窗口层叠切换丢失 WM_MOUSELEAVE 导致后续悬停失效
                                 state.tracking_hover = false;
-                                let live_desktop =
-                                    query_foreground_is_desktop_with(state.own_desktop_hwnd);
-                                state.desktop_active.store(live_desktop, Ordering::Release);
                                 Some((
-                                    live_desktop,
+                                    state.own_desktop_hwnd,
                                     Arc::clone(&state.fullscreen_quiet),
                                     Arc::clone(&state.on_trigger),
                                 ))
@@ -363,11 +354,14 @@ mod native_edge {
                             }
                         }
                     };
-                    if let Some((live_desktop, fullscreen_quiet, callback)) = trigger_ctx {
+                    if let Some((own_desktop_hwnd, fullscreen_quiet, callback)) = trigger_ctx {
+                        // 仅在 120ms 防抖到期瞬间无状态直查“当前是否有可见普通应用窗口”，
+                        // 彻底杜绝 NULL 前台句柄 / 任务栏 / Windows Hello / 自身焦点锁死边缘热区
+                        let has_app = has_visible_app_window(own_desktop_hwnd);
                         if should_trigger_edge_handle(
-                            live_desktop,
                             fullscreen_quiet.load(Ordering::Acquire),
                             is_fullscreen_busy(),
+                            has_app,
                         ) {
                             callback();
                         }
@@ -411,7 +405,7 @@ mod native_edge {
 
     pub fn spawn_edge_window<F: Fn() + Send + Sync + 'static>(
         rect: ScreenRect,
-        desktop_active: Arc<AtomicBool>,
+        _desktop_active: Arc<AtomicBool>,
         own_desktop_hwnd: isize,
         hover_debounce_ms: Arc<AtomicU64>,
         fullscreen_quiet: Arc<AtomicBool>,
@@ -452,7 +446,6 @@ mod native_edge {
 
                 let state = Box::new(EdgeWindowState {
                     tracking_hover: false,
-                    desktop_active,
                     own_desktop_hwnd,
                     hover_debounce_ms,
                     fullscreen_quiet,
@@ -842,16 +835,16 @@ mod tests {
 
     #[test]
     fn evaluates_edge_trigger_guard_for_desktop_and_fullscreen_states() {
-        // 桌面壁纸态激活时一律抑制边缘触发
+        // 无可见外部应用窗口（纯空桌面）时抑制边缘触发
+        assert!(!should_trigger_edge_handle(false, false, false));
         assert!(!should_trigger_edge_handle(true, false, false));
-        assert!(!should_trigger_edge_handle(true, true, true));
         // 开启全屏免打扰且当前处于全屏忙碌状态时抑制触发
-        assert!(!should_trigger_edge_handle(false, true, true));
-        // 关闭全屏免打扰时即使全屏也允许触发
+        assert!(!should_trigger_edge_handle(true, true, true));
+        // 关闭全屏免打扰时即使全屏也允许触发（只要有应用窗口）
+        assert!(should_trigger_edge_handle(false, true, true));
+        // 桌面上有可见普通应用窗口且未全屏忙碌时允许触发
+        assert!(should_trigger_edge_handle(true, false, true));
         assert!(should_trigger_edge_handle(false, false, true));
-        // 普通应用窗口且非桌面态允许触发
-        assert!(should_trigger_edge_handle(false, true, false));
-        assert!(should_trigger_edge_handle(false, false, false));
     }
 
     #[test]

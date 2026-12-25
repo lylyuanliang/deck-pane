@@ -410,19 +410,12 @@ fn sync_edge_handle(app: &AppHandle, handles: &mut RuntimeHandles, settings: &Do
     let edge = EdgeHandleWindow::spawn(
         resolve_primary_screen_rect(app),
         settings.dock_edge,
-        Arc::clone(&active),
+        active,
         own_desktop_hwnd,
         settings.hover_debounce_ms,
         settings.fullscreen_quiet,
         move || {
-            // 触发瞬间再次直查真实前台窗口，彻底避免缓存 desktop_active 过期拦截
-            let live_desktop =
-                win32::foreground_hook::query_foreground_is_desktop_with(own_desktop_hwnd);
-            active.store(live_desktop, Ordering::Release);
-            if live_desktop {
-                return;
-            }
-            // 创建 WebView 需等待主线程，不能阻塞原生热区消息循环。
+            // 创建 WebView / 切换覆盖态需等待主线程，不能阻塞原生热区消息循环。
             let app = edge_app.clone();
             std::thread::spawn(move || match current_dual_mode_style(&app) {
                 DualModeStyle::Drawer => {
@@ -437,6 +430,10 @@ fn sync_edge_handle(app: &AppHandle, handles: &mut RuntimeHandles, settings: &Do
                     }
                 }
                 DualModeStyle::Overlay => {
+                    // 先按宽限期 + 真实 Win32 WS_EX_TOPMOST 核验状态（绝不主动抢发 WM_APP_SET_OVERLAY(0) 导致闪烁）
+                    if dual_mode::reconcile_overlay_kind_with_win32(&app).is_active() {
+                        return;
+                    }
                     if let Err(err) = set_desktop_overlay_mode(&app, true) {
                         eprintln!("边缘热区唤起桌面覆盖态失败：{err}");
                     }
@@ -991,7 +988,12 @@ pub fn run() {
                     let is_popup_menu = crate::win32::foreground_hook::is_popup_menu_foreground();
                     #[cfg(not(windows))]
                     let is_popup_menu = false;
-                    if !is_desktop && !is_popup_menu {
+                    let suspended = dual_mode::is_auto_hide_suspended();
+                    if dual_mode::should_exit_overlay_on_foreground(
+                        is_desktop,
+                        is_popup_menu,
+                        suspended,
+                    ) {
                         // 用户已主动切换到其他应用窗口，退出覆盖态时绝不能把焦点抢回旧窗口
                         let _ = dual_mode::set_desktop_overlay_kind(
                             &fg_app,
@@ -1207,6 +1209,7 @@ pub fn run() {
             commands::check_plugin_updates,
             commands::save_note,
             commands::read_note,
+            commands::delete_note,
             commands::list_notes,
             commands::search_notes,
             commands::unlock_vault,
@@ -1228,6 +1231,7 @@ pub fn run() {
             commands::privacy_lock,
             commands::privacy_unlock_with_hello,
             commands::privacy_unlock_with_master_password,
+            commands::is_auto_hide_suspended,
             commands::privacy_lock_all,
             commands::privacy_set_options,
             commands::privacy_set_timeout,

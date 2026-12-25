@@ -428,6 +428,8 @@ pub async fn privacy_unlock_with_hello(
         if available != HelloAvailability::Available {
             return Err(format!("hello_unavailable:{available:?}"));
         }
+        // 在 Windows Hello 系统弹窗阻塞期间持有 RAII 租约，暂停覆盖态与抽屉的失焦自动收起
+        let _auto_hide_guard = crate::dual_mode::suspend_auto_hide();
         match request_verification("解锁 Deck Pane 私密内容") {
             Ok(HelloOutcome::Verified) => {
                 let snapshot = {
@@ -447,6 +449,12 @@ pub async fn privacy_unlock_with_hello(
     })
     .await
     .map_err(|e| format!("Windows Hello 解锁线程异常: {e}"))?
+}
+
+/// 查询当前是否处于内部系统弹窗租约期（供抽屉失焦自动收起前复用同一权威守卫）
+#[tauri::command]
+pub fn is_auto_hide_suspended() -> bool {
+    crate::dual_mode::is_auto_hide_suspended()
 }
 /// 立即锁定全部私密领域
 #[tauri::command]

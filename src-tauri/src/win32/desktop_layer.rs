@@ -608,20 +608,34 @@ fn apply_overlay_z_order(
     use crate::win32::foreground_hook::is_hwnd_desktop;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowLongPtrW, IsWindow, IsWindowVisible, SetForegroundWindow,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_NOTOPMOST,
-        HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOW,
-        WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        GetForegroundWindow, GetWindow, GetWindowLongPtrW, IsWindow, IsWindowVisible,
+        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT,
+        GWL_EXSTYLE, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SW_SHOW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT,
     };
 
     // SAFETY: 仅在窗口所属 UI 线程执行 Z 序与样式切换，hwnd 为有效桌面画布句柄
     unsafe {
-        let mut style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        style |= WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0;
+        let current_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let mut style = current_style | WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0;
         style &= !WS_EX_APPWINDOW.0;
+        let is_topmost = (current_style & WS_EX_TOPMOST.0) != 0;
+        let has_owner = GetWindow(hwnd, GW_OWNER)
+            .map(|o| !o.0.is_null())
+            .unwrap_or(false);
 
         if kind.is_active() {
-            // 进入覆盖态前记录上一个非桌面应用窗口，退出时（Esc / 点空白 / 热键）把焦点还给它，避免 desktop_active 卡死为 true
+            // 手动覆盖态全程保持非穿透以拦截幕布点击；点击卡片置顶态由命中线程即时管理非工具区穿透
+            if matches!(kind, DesktopOverlayKind::Manual) {
+                style &= !WS_EX_TRANSPARENT.0;
+            }
+            // 幂等保护：若已处于置顶、无 Owner 且样式已一致，不重复拆绑 Owner 或重刷 Z 序导致闪屏
+            if is_topmost && !has_owner && style == current_style && IsWindowVisible(hwnd).as_bool()
+            {
+                return;
+            }
+            // 进入覆盖态前记录上一个非桌面应用窗口，退出时（Esc / 点空白 / 热键）把焦点还给它
             if let Some(slot) = prev_fg_slot {
                 let fg = GetForegroundWindow();
                 let fg_raw = fg.0 as isize;
@@ -630,34 +644,34 @@ fn apply_overlay_z_order(
                 }
             }
             // 临时解除与 Progman/WorkerW 的 owner 绑定，避免置顶时把桌面壳层一并抬起或被限制 Z 序
-            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
-            // 手动覆盖态全程保持非穿透以拦截幕布点击；点击卡片置顶态由命中线程即时管理非工具区穿透
-            if matches!(kind, DesktopOverlayKind::Manual) {
-                style &= !WS_EX_TRANSPARENT.0;
+            if has_owner {
+                SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
             }
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
-            );
+            if style != current_style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
+            }
+            if !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+            if !is_topmost {
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            }
             let _ = SetForegroundWindow(hwnd);
         } else {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_NOTOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
+            if style != current_style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
+            }
+            if is_topmost {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
             ensure_desktop_above_shell(hwnd);
             if let Some(edge_slot) = edge_hwnd_slot {
                 let edge_raw = edge_slot.load(Ordering::Acquire);
@@ -676,6 +690,28 @@ fn apply_overlay_z_order(
             }
         }
     }
+}
+
+/// 查询桌面窗口当前在 Win32 层是否确实处于 WS_EX_TOPMOST（供覆盖态防脱节自愈核验真实状态）
+#[cfg(windows)]
+pub fn is_window_topmost(hwnd_raw: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_TOPMOST};
+
+    if hwnd_raw == 0 {
+        return false;
+    }
+    // SAFETY: 只读查询窗口扩展样式，不修改窗口状态
+    unsafe {
+        let style = GetWindowLongPtrW(HWND(hwnd_raw as _), GWL_EXSTYLE) as u32;
+        (style & WS_EX_TOPMOST.0) != 0
+    }
+}
+
+/// 非 Windows 平台置顶查询占位实现
+#[cfg(not(windows))]
+pub fn is_window_topmost(_hwnd_raw: isize) -> bool {
+    false
 }
 
 /// 请求将桌面画布切换至指定顶层覆盖模式或沉回桌面层的公开线程安全入口
@@ -778,6 +814,13 @@ unsafe extern "system" fn desktop_subclass_proc(
         }
     } else if msg == WM_SHOWWINDOW && wparam.0 == 0 {
         if !read_allow_hide(dw_ref_data) {
+            // 若 Win+D 强行隐藏了无 Owner 的覆盖态窗口，立即退出覆盖态并恢复桌面层绑定，消除桌面空白
+            if read_overlay_topmost(dw_ref_data) && dw_ref_data != 0 {
+                let state = &*(dw_ref_data as *const DesktopSubclassState);
+                state
+                    .overlay_kind
+                    .store(DesktopOverlayKind::None.as_u8(), Ordering::Release);
+            }
             let _ = PostMessageW(hwnd, WM_APP_ENSURE_DESKTOP, WPARAM(0), LPARAM(0));
         }
     } else if msg == WM_WINDOWPOSCHANGING && lparam.0 != 0 {
@@ -786,6 +829,13 @@ unsafe extern "system" fn desktop_subclass_proc(
             (*pos).flags &= !SWP_HIDEWINDOW;
             if ((*pos).flags & SWP_NOMOVE).0 == 0 && is_iconic_offscreen_pos((*pos).x, (*pos).y) {
                 (*pos).flags |= SWP_NOMOVE | SWP_NOSIZE;
+                if read_overlay_topmost(dw_ref_data) && dw_ref_data != 0 {
+                    let state = &*(dw_ref_data as *const DesktopSubclassState);
+                    state
+                        .overlay_kind
+                        .store(DesktopOverlayKind::None.as_u8(), Ordering::Release);
+                    let _ = PostMessageW(hwnd, WM_APP_ENSURE_DESKTOP, WPARAM(0), LPARAM(0));
+                }
             }
         }
     } else if msg == WM_WINDOWPOSCHANGED {

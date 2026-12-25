@@ -7,7 +7,7 @@ import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
 import { DeckTooltipHost } from "../components/DeckTooltipHost";
 import { EdgeDrawerBar } from "../components/EdgeDrawerBar";
 import { PageDots } from "../components/PageDots";
-import { hideDrawer, isDrawerCentered, listenDrawerShown } from "../shared/ipc";
+import { hideDrawer, isAutoHideSuspended, isDrawerCentered, listenDrawerShown } from "../shared/ipc";
 import { isTauriRuntime } from "../shared/ipc";
 import { listenHotkeyGlobalSearch } from "../shared/ipc";
 import { openSettingsWindow } from "../shared/ipc";
@@ -198,7 +198,10 @@ export function DrawerApp({
     if (!canAutoHide() || hiding.current) return;
     hiding.current = true;
     try {
-      if (isTauriRuntime() && !(await getCurrentWindow().isVisible().catch(() => true))) return;
+      if (isTauriRuntime()) {
+        if (await isAutoHideSuspended().catch(() => false)) return;
+        if (!(await getCurrentWindow().isVisible().catch(() => true))) return;
+      }
       await hideDrawer();
     } finally {
       hiding.current = false;
