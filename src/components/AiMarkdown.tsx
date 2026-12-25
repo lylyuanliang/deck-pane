@@ -260,10 +260,12 @@ export interface AiMarkdownProps {
   content: string;
   /** 可选附加样式类名 */
   className?: string;
+  /** 可选任务清单勾选回调（传入非代码块任务序号与目标勾选态）；缺省时 checkbox 只读 */
+  onToggleTask?: (taskIndex: number, checked: boolean) => void;
 }
 
-/** 安全渲染 AI 回复中的 Markdown 内容（支持 GFM 表格与代码块复制） */
-export function AiMarkdown({ content, className }: AiMarkdownProps) {
+/** 安全渲染 AI 回复或随笔正文中的 Markdown 内容（支持 GFM 表格、任务清单与代码块复制） */
+export function AiMarkdown({ content, className, onToggleTask }: AiMarkdownProps) {
   const rootClassName = [
     "text-[13px] text-[var(--td-text-primary)] break-words",
     className,
@@ -271,11 +273,66 @@ export function AiMarkdown({ content, className }: AiMarkdownProps) {
     .filter(Boolean)
     .join(" ");
 
+  let taskCursor = 0;
+  const components: Components = onToggleTask
+    ? {
+        ...MARKDOWN_COMPONENTS,
+        input({ type, checked }) {
+          if (type !== "checkbox") {
+            return null;
+          }
+          const currentIndex = taskCursor;
+          taskCursor += 1;
+          return (
+            <input
+              type="checkbox"
+              checked={Boolean(checked)}
+              onChange={(e) => onToggleTask(currentIndex, e.target.checked)}
+              onClick={(e) => e.stopPropagation()}
+              className="mr-1.5 align-middle accent-[var(--td-accent)] cursor-pointer"
+            />
+          );
+        },
+        li({ children, className: liClass }) {
+          const isTask = typeof liClass === "string" && liClass.includes("task-list-item");
+          return (
+            <li className={isTask ? "list-none -ml-5 leading-relaxed" : "leading-relaxed"}>
+              {children}
+            </li>
+          );
+        },
+      }
+    : {
+        ...MARKDOWN_COMPONENTS,
+        input({ type, checked }) {
+          if (type !== "checkbox") {
+            return null;
+          }
+          return (
+            <input
+              type="checkbox"
+              checked={Boolean(checked)}
+              disabled
+              readOnly
+              className="mr-1.5 align-middle accent-[var(--td-accent)]"
+            />
+          );
+        },
+        li({ children, className: liClass }) {
+          const isTask = typeof liClass === "string" && liClass.includes("task-list-item");
+          return (
+            <li className={isTask ? "list-none -ml-5 leading-relaxed" : "leading-relaxed"}>
+              {children}
+            </li>
+          );
+        },
+      };
+
   return (
     <div className={rootClassName}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        components={MARKDOWN_COMPONENTS}
+        components={components}
       >
         {content}
       </ReactMarkdown>

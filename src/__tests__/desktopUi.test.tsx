@@ -32,6 +32,7 @@ const ipcMocks = vi.hoisted(() => ({
   searchNotes: vi.fn(),
   saveNote: vi.fn(),
   readNote: vi.fn(),
+  deleteNote: vi.fn(async () => true),
   listVaultEntries: vi.fn(),
   fetchUrlMetadata: vi.fn(),
   listDesktopShortcuts: vi.fn(),
@@ -82,6 +83,7 @@ vi.mock("../shared/ipc", () => ({
   searchNotes: ipcMocks.searchNotes,
   saveNote: ipcMocks.saveNote,
   readNote: ipcMocks.readNote,
+  deleteNote: ipcMocks.deleteNote,
   listVaultEntries: ipcMocks.listVaultEntries,
   fetchUrlMetadata: ipcMocks.fetchUrlMetadata,
   listDesktopShortcuts: ipcMocks.listDesktopShortcuts,
@@ -159,7 +161,7 @@ describe("NotesCard 完整正文读取与错误处理", () => {
       expect(ipcMocks.readNote).toHaveBeenCalledWith("n-long");
     });
 
-    const textarea = await screen.findByPlaceholderText("支持 Markdown 正文...");
+    const textarea = await screen.findByPlaceholderText(/支持 Markdown 正文/);
     expect((textarea as HTMLTextAreaElement).value).toBe(longBody);
     expect((textarea as HTMLTextAreaElement).value.length).toBeGreaterThan(120);
   });

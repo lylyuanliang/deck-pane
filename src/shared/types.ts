@@ -72,12 +72,22 @@ export type CardKind =
   | "mail"
   | "plugin";
 
+/** 随笔速记卡片独立视图配置（按每张卡片分别持久化） */
+export interface NotesCardConfig {
+  /** 卡片展示模式：list 列表视图（默认）/ pinned 单条 Markdown 便签直显 */
+  viewMode?: "list" | "pinned";
+  /** 当前钉选展示的随笔 ID */
+  pinnedNoteId?: string;
+}
+
 export interface CardInstance {
   id: string;
   kind: CardKind;
   title: string;
   pluginTypeId?: string;
   pluginConfig?: Record<string, unknown>;
+  /** 随笔速记卡片独立视图配置（Rust 端透传 JSON 字段，兼容旧版同步客户端） */
+  notesConfig?: NotesCardConfig;
   mirrorFolderPath?: string;
   /** 多目录镜像路径列表（第 0 项与 mirrorFolderPath 保持同步） */
   mirrorFolderPaths?: string[];

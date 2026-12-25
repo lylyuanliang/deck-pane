@@ -650,6 +650,23 @@ pub fn read_note(id: String, state: State<'_, AppState>) -> Result<NoteDetail, S
     guard.read_note(&id)
 }
 
+/// 删除指定随笔文件与 FTS5 索引，标记云同步脏状态并广播刷新通知
+#[tauri::command]
+pub fn delete_note(id: String, app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    let deleted = {
+        let guard = state
+            .notes
+            .lock()
+            .map_err(|_| "随笔存储锁已损坏".to_string())?;
+        guard.delete_note(&id)?
+    };
+    if deleted {
+        state.sync.mark_dirty();
+        let _ = app.emit("state:notes-updated", ());
+    }
+    Ok(deleted)
+}
+
 /// 使用可选主密码解锁保险箱会话
 #[tauri::command]
 pub fn unlock_vault(

@@ -17,6 +17,9 @@ pub struct NoteMeta {
     pub tags: Vec<String>,
     pub preview: String,
     pub file_name: String,
+    /// 文件最后修改时间（Unix 秒级时间戳，缺省不序列化以保持兼容）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
 }
 
 /// 随笔完整内容详情
@@ -66,10 +69,11 @@ impl NotesStore {
         body: &str,
     ) -> Result<NoteMeta, String> {
         validate_note_id(id)?;
+        let safe_title = sanitize_frontmatter_title(title);
         let file_name = format!("{id}.md");
         let file_path = self.notes_dir.join(&file_name);
         let tags_joined = tags.join(", ");
-        let md_content = format!("---\ntitle: {title}\ntags: [{tags_joined}]\n---\n\n{body}");
+        let md_content = format!("---\ntitle: {safe_title}\ntags: [{tags_joined}]\n---\n\n{body}");
         fs::write(&file_path, md_content).map_err(|e| e.to_string())?;
 
         let preview: String = body.chars().take(120).collect();
@@ -79,24 +83,26 @@ impl NotesStore {
             .map_err(|e| e.to_string())?;
         tx.execute(
             "INSERT OR REPLACE INTO notes_meta (id, title, tags, preview, file_name) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, title, tags_joined, preview, file_name],
+            params![id, safe_title, tags_joined, preview, file_name],
         )
         .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM notes_fts WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         tx.execute(
             "INSERT INTO notes_fts (id, title, tags, body) VALUES (?1, ?2, ?3, ?4)",
-            params![id, title, tags_joined, body],
+            params![id, safe_title, tags_joined, body],
         )
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
 
+        let updated_at = file_updated_at_secs(&self.notes_dir, &file_name);
         Ok(NoteMeta {
             id: id.to_string(),
-            title: title.to_string(),
+            title: safe_title,
             tags: tags.to_vec(),
             preview,
             file_name,
+            updated_at,
         })
     }
 
@@ -126,12 +132,14 @@ impl NotesStore {
         )
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
+        let updated_at = file_updated_at_secs(&self.notes_dir, &file_name);
         Ok(NoteMeta {
             id: id.to_string(),
             title: parsed.title,
             tags: parsed.tags,
             preview,
             file_name,
+            updated_at,
         })
     }
 
@@ -148,8 +156,13 @@ impl NotesStore {
         let rows = stmt
             .query_map([], map_note_meta_row)
             .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())
+        let mut items = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        for item in &mut items {
+            item.updated_at = file_updated_at_secs(&self.notes_dir, &item.file_name);
+        }
+        Ok(items)
     }
 
     /// 基于 SQLite FTS5 检索匹配的随笔元数据
@@ -169,8 +182,13 @@ impl NotesStore {
         let rows = stmt
             .query_map(params![safe_query], map_note_meta_row)
             .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())
+        let mut items = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        for item in &mut items {
+            item.updated_at = file_updated_at_secs(&self.notes_dir, &item.file_name);
+        }
+        Ok(items)
     }
 
     /// 读取单条随笔的完整 Markdown 内容与元数据
@@ -287,6 +305,25 @@ fn quote_fts5_query(query: &str) -> String {
         .join(" ")
 }
 
+/// 清理 frontmatter 标题中的换行符，防止破坏 YAML 单行键值结构
+fn sanitize_frontmatter_title(raw: &str) -> String {
+    raw.split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 从随笔 Markdown 文件元数据读取最后修改时间（Unix 秒级时间戳）
+fn file_updated_at_secs(notes_dir: &Path, file_name: &str) -> Option<i64> {
+    let modified = fs::metadata(notes_dir.join(file_name))
+        .ok()?
+        .modified()
+        .ok()?;
+    let dur = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(dur.as_secs()).ok()
+}
+
 /// 将 SQLite 查询行映射为 NoteMeta 结构体
 fn map_note_meta_row(row: &Row<'_>) -> rusqlite::Result<NoteMeta> {
     let tags_raw: String = row.get(2)?;
@@ -301,6 +338,7 @@ fn map_note_meta_row(row: &Row<'_>) -> rusqlite::Result<NoteMeta> {
         tags,
         preview: row.get(3)?,
         file_name: row.get(4)?,
+        updated_at: None,
     })
 }
 
@@ -434,6 +472,34 @@ mod tests {
 
         assert!(store.read_note("../escape").is_err());
         assert!(store.read_note("missing-id").is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sanitizes_multiline_title_populates_updated_at_and_deletes_note() {
+        let dir = std::env::temp_dir().join("deckpane_notes_enhanced_test");
+        std::fs::remove_dir_all(&dir).ok();
+        let store = NotesStore::open(&dir.join("notes"), &dir.join("idx.db")).unwrap();
+
+        let meta = store
+            .save_note("m1", "第一行\r\n第二行", &["运维".into()], "正文内容")
+            .unwrap();
+        assert_eq!(meta.title, "第一行 第二行");
+        assert!(meta.updated_at.is_some());
+
+        let detail = store.read_note("m1").unwrap();
+        assert_eq!(detail.title, "第一行 第二行");
+        assert_eq!(detail.body, "正文内容");
+
+        let listed = store.list_notes().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].updated_at.is_some());
+
+        assert!(store.delete_note("m1").unwrap());
+        assert!(!dir.join("notes").join("m1.md").exists());
+        assert!(store.list_notes().unwrap().is_empty());
+        assert!(!store.delete_note("m1").unwrap());
+        assert!(store.delete_note("../escape").is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

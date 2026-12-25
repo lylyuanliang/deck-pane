@@ -117,6 +117,8 @@ export interface NoteMeta {
   tags: string[];
   preview: string;
   fileName: string;
+  /** 最后修改时间（Unix 秒级时间戳，缺省不展示） */
+  updatedAt?: number;
 }
 
 /** 随笔完整内容详情 */
@@ -815,6 +817,11 @@ export function readNote(id: string): Promise<NoteDetail> {
   }));
 }
 
+/** 删除单条随笔文件与 FTS5 索引记录 */
+export function deleteNote(id: string): Promise<boolean> {
+  return safeInvoke("delete_note", { id }, () => true);
+}
+
 /** 基于 SQLite FTS5 搜索随笔 */
 export function searchNotes(query: string): Promise<NoteMeta[]> {
   return safeInvoke("search_notes", { query }, () => []);
@@ -973,6 +980,11 @@ export function setDesktopOverlay(enabled: boolean): Promise<void> {
 /** 切换桌面态顶层覆盖模式并返回最新状态 */
 export function toggleDesktopOverlay(): Promise<boolean> {
   return safeInvoke("toggle_desktop_overlay", undefined, () => false);
+}
+
+/** 查询当前是否处于内部系统弹窗租约期（如 Windows Hello 解锁中，暂停失焦自动收起） */
+export function isAutoHideSuspended(): Promise<boolean> {
+  return safeInvoke("is_auto_hide_suspended", undefined, () => false);
 }
 
 /** 查询主显示器四个方向上是否存在相邻显示器 */
