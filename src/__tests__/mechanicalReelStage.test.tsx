@@ -850,8 +850,8 @@ describe("MechanicalReelStage", () => {
     )!;
     fireEvent.click(newNoteButton);
     const noteForm = screen
-      .getByText("编辑 Markdown 随笔")
-      .closest("form") as HTMLFormElement;
+      .getByText("新建 Markdown 随笔")
+      .closest('[role="dialog"]') as HTMLElement;
     expect(noteForm).toBeTruthy();
 
     act(() => {
@@ -861,11 +861,11 @@ describe("MechanicalReelStage", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
     });
     expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeTruthy();
-    expect(screen.getByText("编辑 Markdown 随笔")).toBeTruthy();
+    expect(screen.getByText("新建 Markdown 随笔")).toBeTruthy();
 
     // 用户手动关闭二级弹窗后，放大预览仍保留
     fireEvent.click(within(noteForm).getByRole("button", { name: "取消" }));
-    expect(screen.queryByText("编辑 Markdown 随笔")).toBeNull();
+    expect(screen.queryByText("新建 Markdown 随笔")).toBeNull();
     expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeTruthy();
   });
 
@@ -970,5 +970,21 @@ describe("MechanicalReelStage", () => {
       vi.advanceTimersByTime(500);
     });
     expect(container.querySelector(".mr-hover-preview:not(.is-closing)")).toBeNull();
+  });
+
+  it("放大预览脱离 .mr-stage 缩放层渲染，避免与桌面/全屏弹窗字号不一致", () => {
+    const { container } = render(
+      <MechanicalReelStage cards={CARDS} viewportWidth={1920} viewportHeight={1080} />,
+    );
+
+    const focusCard = container.querySelector<HTMLElement>(".mr-slot-card.focus")!;
+    fireEvent.pointerEnter(focusCard);
+    const preview = container.querySelector<HTMLElement>(".mr-hover-preview:not(.is-closing)")!;
+    expect(preview).toBeTruthy();
+    // 关键：不能位于带 transform: scale(...) 的 .mr-stage 内
+    expect(preview.closest(".mr-stage")).toBeNull();
+    expect(preview.closest(".mechanical-reel")).toBeTruthy();
+    // 1920×1080 下按真实 CSS 像素等比换算尺寸（不再被 CSS transform 模糊放大）
+    expect(parseFloat(preview.style.width)).toBeGreaterThan(440);
   });
 });

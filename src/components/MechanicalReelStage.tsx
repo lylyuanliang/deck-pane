@@ -1685,6 +1685,7 @@ export function MechanicalReelStage({
   );
 
   // hover 完整卡浮层：用宿主真实卡片组件按卡片类型尺寸渲染在金边瓷卡框中
+  // 注意：design 坐标（left/top/width/height）保留用于走廊计算；viewport* 坐标用于脱离 .mr-stage 缩放后的 1:1 真实像素渲染
   const buildHoverPreviewModel = useCallback(
     (preview: { cardId: string; source: "stack" | "tray" } | null) => {
     if (variant !== "cardstack" || !preview) return null;
@@ -1710,9 +1711,42 @@ export function MechanicalReelStage({
     let top = centerY - height / 2;
     left = Math.max(10, Math.min(STAGE_WIDTH - 10 - width, left));
     top = Math.max(10, Math.min(STAGE_HEIGHT - 10 - height, top));
-    return { card, width, height, left, top };
+
+    // 计算脱离 .mr-stage 的 1:1 真实视口 CSS 像素框：避免 transform: scale 放大字号与造成文字发虚
+    const hasViewport = viewportWidth > 0 && viewportHeight > 0;
+    const stageOffsetX = hasViewport ? (viewportWidth - STAGE_WIDTH * scale) / 2 : 0;
+    const stageOffsetY = hasViewport ? (viewportHeight - STAGE_HEIGHT * scale) / 2 : 0;
+    const vpWidth = hasViewport
+      ? Math.min(Math.round(width * scale), Math.max(320, viewportWidth - 24))
+      : width;
+    const vpHeight = hasViewport
+      ? Math.min(Math.round(height * scale), Math.max(240, viewportHeight - 24))
+      : height;
+    const designCenterX = left + width / 2;
+    const designCenterY = top + height / 2;
+    let vpLeft =
+      preview.source === "tray"
+        ? Math.round(stageOffsetX + left * scale)
+        : Math.round(stageOffsetX + designCenterX * scale - vpWidth / 2);
+    let vpTop = Math.round(stageOffsetY + designCenterY * scale - vpHeight / 2);
+    if (hasViewport) {
+      vpLeft = Math.max(12, Math.min(viewportWidth - 12 - vpWidth, vpLeft));
+      vpTop = Math.max(12, Math.min(viewportHeight - 12 - vpHeight, vpTop));
+    }
+
+    return {
+      card,
+      width,
+      height,
+      left,
+      top,
+      vpWidth,
+      vpHeight,
+      vpLeft,
+      vpTop,
+    };
     },
-    [variant, layout, visibleEntries, traySlotGeom],
+    [variant, layout, visibleEntries, traySlotGeom, viewportWidth, viewportHeight, scale],
   );
   const hoverPreviewModel = useMemo(
     () => (dragState ? null : buildHoverPreviewModel(hoverPreview)),
@@ -2335,88 +2369,6 @@ export function MechanicalReelStage({
           />
         )}
 
-        {hoverPreviewModel && (
-          <div
-            key={hoverPreviewModel.card.id}
-            className="mr-hover-preview"
-            data-preview-card-id={hoverPreviewModel.card.id}
-            data-hit-region="card"
-            aria-hidden="true"
-            onPointerEnter={(event) => {
-              event.stopPropagation();
-              cancelClosePreview();
-            }}
-            onPointerLeave={(event) => {
-              event.stopPropagation();
-              if (
-                previewModalOpenRef.current ||
-                isDeckContextMenuOpen() ||
-                isAnyDesktopModalOpen()
-              ) {
-                return;
-              }
-              scheduleClosePreview(160);
-            }}
-            onWheel={(event) => {
-              // 滚轮留在放大预览内部滚动，不冒泡到舞台/桌面翻页与卡栈轮转
-              event.stopPropagation();
-            }}
-            style={{
-              left: `${hoverPreviewModel.left}px`,
-              top: `${hoverPreviewModel.top}px`,
-              width: `${hoverPreviewModel.width}px`,
-              height: `${hoverPreviewModel.height}px`,
-            }}
-          >
-            <CardStackRealCard
-              card={hoverPreviewModel.card}
-              cards={cards}
-              plugins={plugins}
-              enabledPluginIds={enabledPluginIds}
-              dockEdge={dockEdge}
-              themeTokens={themeTokens}
-              layoutLocked={layoutLocked}
-              singleClickOpen={singleClickOpen}
-              interactive
-              onUpdateCard={onUpdateCard}
-              onUpdateLayout={onUpdateLayout}
-              onDeleteCard={onDeleteCard}
-              onModalOpenChange={(open) => {
-                previewModalOpenRef.current = open;
-              }}
-              width={hoverPreviewModel.width - 12}
-              height={hoverPreviewModel.height - 12}
-            />
-          </div>
-        )}
-
-        {closingPreviewModel && (
-          <div
-            key={`closing-${closingPreviewModel.card.id}`}
-            className="mr-hover-preview is-closing"
-            aria-hidden="true"
-            style={{
-              left: `${closingPreviewModel.left}px`,
-              top: `${closingPreviewModel.top}px`,
-              width: `${closingPreviewModel.width}px`,
-              height: `${closingPreviewModel.height}px`,
-            }}
-          >
-            <CardStackRealCard
-              card={closingPreviewModel.card}
-              cards={cards}
-              plugins={plugins}
-              enabledPluginIds={enabledPluginIds}
-              dockEdge={dockEdge}
-              themeTokens={themeTokens}
-              layoutLocked={layoutLocked}
-              singleClickOpen={singleClickOpen}
-              width={closingPreviewModel.width - 12}
-              height={closingPreviewModel.height - 12}
-            />
-          </div>
-        )}
-
         {VARIANTS.length > 1 && (
           <div className="mr-style-switch" role="tablist" aria-label="轮转样式">
             {VARIANTS.map((item) => (
@@ -2442,6 +2394,89 @@ export function MechanicalReelStage({
           </div>
         )}
       </div>
+
+      {/* 悬停完整卡预览置于 .mr-stage 之外，按 1:1 真实 CSS 像素渲染，保证与桌面/全屏弹窗字号完全一致且文字清晰 */}
+      {hoverPreviewModel && (
+        <div
+          key={hoverPreviewModel.card.id}
+          className="mr-hover-preview"
+          data-preview-card-id={hoverPreviewModel.card.id}
+          data-hit-region="card"
+          aria-hidden="true"
+          onPointerEnter={(event) => {
+            event.stopPropagation();
+            cancelClosePreview();
+          }}
+          onPointerLeave={(event) => {
+            event.stopPropagation();
+            if (
+              previewModalOpenRef.current ||
+              isDeckContextMenuOpen() ||
+              isAnyDesktopModalOpen()
+            ) {
+              return;
+            }
+            scheduleClosePreview(160);
+          }}
+          onWheel={(event) => {
+            // 滚轮留在放大预览内部滚动，不冒泡到舞台/桌面翻页与卡栈轮转
+            event.stopPropagation();
+          }}
+          style={{
+            left: `${hoverPreviewModel.vpLeft}px`,
+            top: `${hoverPreviewModel.vpTop}px`,
+            width: `${hoverPreviewModel.vpWidth}px`,
+            height: `${hoverPreviewModel.vpHeight}px`,
+          }}
+        >
+          <CardStackRealCard
+            card={hoverPreviewModel.card}
+            cards={cards}
+            plugins={plugins}
+            enabledPluginIds={enabledPluginIds}
+            dockEdge={dockEdge}
+            themeTokens={themeTokens}
+            layoutLocked={layoutLocked}
+            singleClickOpen={singleClickOpen}
+            interactive
+            onUpdateCard={onUpdateCard}
+            onUpdateLayout={onUpdateLayout}
+            onDeleteCard={onDeleteCard}
+            onModalOpenChange={(open) => {
+              previewModalOpenRef.current = open;
+            }}
+            width={hoverPreviewModel.vpWidth - 12}
+            height={hoverPreviewModel.vpHeight - 12}
+          />
+        </div>
+      )}
+
+      {closingPreviewModel && (
+        <div
+          key={`closing-${closingPreviewModel.card.id}`}
+          className="mr-hover-preview is-closing"
+          aria-hidden="true"
+          style={{
+            left: `${closingPreviewModel.vpLeft}px`,
+            top: `${closingPreviewModel.vpTop}px`,
+            width: `${closingPreviewModel.vpWidth}px`,
+            height: `${closingPreviewModel.vpHeight}px`,
+          }}
+        >
+          <CardStackRealCard
+            card={closingPreviewModel.card}
+            cards={cards}
+            plugins={plugins}
+            enabledPluginIds={enabledPluginIds}
+            dockEdge={dockEdge}
+            themeTokens={themeTokens}
+            layoutLocked={layoutLocked}
+            singleClickOpen={singleClickOpen}
+            width={closingPreviewModel.vpWidth - 12}
+            height={closingPreviewModel.vpHeight - 12}
+          />
+        </div>
+      )}
     </div>
   );
 }
