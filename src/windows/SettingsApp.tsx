@@ -4,6 +4,18 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LayoutGrid, Mail, Minus, ShieldCheck, Square, X } from "lucide-react";
 import { LayoutHistoryPanel } from "../components/LayoutHistoryPanel";
 import { FontSettingsSection } from "../components/FontSettingsSection";
+import {
+  DesktopLayoutModeSection,
+  DualModeSettingsSection,
+} from "../components/DualModeSettingsSection";
+import {
+  SETTINGS_NAV_GROUPS,
+  formatDockEdgeLabel,
+  resolveSettingsRoute,
+  type AppearanceSectionId,
+  type DataSectionId,
+  type SettingsTabId,
+} from "../shared/settingsNav";
 import { PluginMarketPanel } from "../components/PluginMarketPanel";
 import { PluginInstalledList } from "../components/PluginInstalledList";
 import { DeckTooltipHost } from "../components/DeckTooltipHost";
@@ -81,22 +93,6 @@ import type { DockSettings } from "../shared/types";
 import type { HotkeyConfig } from "../shared/types";
 import type { LayoutHistoryEntry } from "../shared/types";
 
-type SettingsTabId =
-  | "general"
-  | "edge"
-  | "hotkeys"
-  | "themes"
-  | "layout"
-  | "plugins"
-  | "ai"
-  | "bus"
-  | "storage"
-  | "sync"
-  | "data"
-  | "reminders"
-  | "privacy"
-  | "about";
-
 type HotkeyField = keyof HotkeyConfig;
 
 interface SettingsAppProps {
@@ -104,24 +100,6 @@ interface SettingsAppProps {
   initialPlugins?: LoadedPlugin[];
   adjacentEdges?: DockEdge[];
 }
-
-const NAV_TABS: Array<{ id: SettingsTabId; label: string }> = [
-  { id: "general", label: "通用与双态" },
-  { id: "reminders", label: "提醒" },
-  { id: "edge", label: "边缘与热区" },
-  { id: "hotkeys", label: "全局快捷键" },
-  { id: "themes", label: "主题与外观" },
-  // 桌面布局从「主题与外观」底部提升为一级导航：不熟悉功能的用户也能一眼看到
-  { id: "layout", label: "桌面布局" },
-  { id: "plugins", label: "插件管理" },
-  { id: "ai", label: "AI 助手" },
-  { id: "bus", label: "网关与总线" },
-  { id: "storage", label: "存储与缓存" },
-  { id: "sync", label: "云同步" },
-  { id: "data", label: "数据与备份" },
-  { id: "privacy", label: "隐私与安全" },
-  { id: "about", label: "关于" },
-];
 
 const EDGE_OPTIONS: Array<{ id: DockEdge; label: string }> = [
   { id: "top", label: "上" },
@@ -248,34 +226,17 @@ function formatHotkeyFromEvent(e: React.KeyboardEvent): string | null {
   return [...modifiers, mainKey].join("+");
 }
 
-function isValidSettingsTab(value: string | null | undefined): value is SettingsTabId {
-  return (
-    value === "general" ||
-    value === "edge" ||
-    value === "hotkeys" ||
-    value === "themes" ||
-    value === "layout" ||
-    value === "plugins" ||
-    value === "ai" ||
-    value === "bus" ||
-    value === "storage" ||
-    value === "sync" ||
-    value === "data" ||
-    value === "privacy" ||
-    value === "reminders"
-  );
-}
-
-function resolveInitialSettingsTab(): SettingsTabId {
+function resolveInitialSettingsRoute() {
   try {
     const param = new URLSearchParams(window.location.search).get("tab");
-    if (isValidSettingsTab(param)) {
-      return param;
+    const resolved = resolveSettingsRoute(param);
+    if (resolved) {
+      return resolved;
     }
   } catch {
     // 忽略非浏览器参数读取异常
   }
-  return "general";
+  return { tab: "general" as SettingsTabId };
 }
 
 /**
@@ -286,8 +247,33 @@ export function SettingsApp({
   initialPlugins,
   adjacentEdges,
 }: SettingsAppProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTabId>(() =>
-    resolveInitialSettingsTab(),
+  const initialRoute = useMemo(() => resolveInitialSettingsRoute(), []);
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialRoute.tab);
+  const [appearanceSection, setAppearanceSection] = useState<AppearanceSectionId>(
+    initialRoute.appearanceSection ?? "themes",
+  );
+  const [dataSection, setDataSection] = useState<DataSectionId>(
+    initialRoute.dataSection ?? "sync",
+  );
+  const [advancedOpen, setAdvancedOpen] = useState<boolean>(
+    initialRoute.advancedOpen ?? false,
+  );
+  const [customDirOpen, setCustomDirOpen] = useState<boolean>(false);
+  const applySettingsRoute = useCallback(
+    (route: ReturnType<typeof resolveSettingsRoute>) => {
+      if (!route) return;
+      setActiveTab(route.tab);
+      if (route.appearanceSection) {
+        setAppearanceSection(route.appearanceSection);
+      }
+      if (route.dataSection) {
+        setDataSection(route.dataSection);
+      }
+      if (route.advancedOpen !== undefined) {
+        setAdvancedOpen(route.advancedOpen);
+      }
+    },
+    [],
   );
   const [settings, setSettings] = useState<DockSettings>(
     initialSettings ?? DEFAULT_DOCK_SETTINGS,
@@ -324,7 +310,7 @@ export function SettingsApp({
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
   const [registrationErrors, setRegistrationErrors] = useState<string[]>([]);
   useEffect(() => {
-    if (activeTab !== "hotkeys" && activeTab !== "edge") return;
+    if (activeTab !== "general") return;
     let active = true;
     void loadHotkeyFailures().then(
       (errors) => { if (active) setRegistrationErrors(errors); },
@@ -481,8 +467,8 @@ export function SettingsApp({
       ...(typeof listenSettingsNavigateTab === "function"
         ? [
             listenSettingsNavigateTab((tab) => {
-              if (active && isValidSettingsTab(tab)) {
-                setActiveTab(tab);
+              if (active) {
+                applySettingsRoute(resolveSettingsRoute(tab));
               }
             }),
           ]
@@ -490,6 +476,7 @@ export function SettingsApp({
       listenEvent("ui:open-backup", () => {
         if (active) {
           setActiveTab("data");
+          setDataSection("backup");
         }
       }),
       ...(typeof listenAppUpdateState === "function"
@@ -547,7 +534,11 @@ export function SettingsApp({
   // 切走再切回来都不会重新枚举。
   const fontsRequestedRef = useRef(false);
   useEffect(() => {
-    if (activeTab !== "themes" || fontsRequestedRef.current) {
+    if (
+      activeTab !== "appearance" ||
+      appearanceSection !== "themes" ||
+      fontsRequestedRef.current
+    ) {
       return;
     }
     fontsRequestedRef.current = true;
@@ -1113,7 +1104,9 @@ export function SettingsApp({
     }
   };
 
-  const activeTabMeta = NAV_TABS.find((t) => t.id === activeTab);
+  const activeTabMeta = SETTINGS_NAV_GROUPS.flatMap((g) => g.items).find(
+    (t) => t.id === activeTab,
+  );
 
   const runWindowAction = (action: "minimize" | "toggleMaximize" | "close") => {
     if (!isTauriRuntime()) return;
@@ -1130,12 +1123,12 @@ export function SettingsApp({
   return (
     <div
       data-window="settings"
-      className="h-screen overflow-hidden bg-[var(--td-item-bg)] text-[var(--td-text-primary)] flex flex-col text-xs select-none"
+      className="h-screen overflow-hidden bg-[var(--td-item-bg)] text-[var(--td-text-primary)] flex flex-col text-xs"
     >
       {/* 自定义无边框顶部标题栏：与设置页浅冰瓷/主题面板一体化，替代 Win32 原生白边标题栏 */}
       <header
         data-testid="settings-custom-titlebar"
-        className="h-9 shrink-0 flex items-center justify-between px-3 border-b border-[var(--td-card-border)] bg-[var(--td-card-bg)]"
+        className="h-9 shrink-0 flex items-center justify-between px-3 border-b border-[var(--td-card-border)] bg-[var(--td-card-bg)] select-none"
       >
         <div
           data-tauri-drag-region
@@ -1156,7 +1149,7 @@ export function SettingsApp({
             data-tauri-drag-region
             className="text-[0.75rem] font-semibold text-[var(--td-text-primary)] truncate pointer-events-none"
           >
-            Deck Pane 设置与插件中心
+            Deck Pane 设置
           </span>
           {activeTabMeta && (
             <span
@@ -1202,56 +1195,62 @@ export function SettingsApp({
       </header>
 
       <div className="flex-1 min-h-0 flex overflow-hidden">
-      <aside className="w-52 shrink-0 h-full overflow-y-auto border-r border-[var(--td-card-border)] bg-[var(--td-card-bg)] p-4 flex flex-col justify-between">
+      <aside className="w-52 shrink-0 h-full overflow-y-auto border-r border-[var(--td-card-border)] bg-[var(--td-card-bg)] p-4 flex flex-col justify-between select-none">
         <div className="space-y-4">
           <div className="px-2">
             <h1 className="text-sm font-bold tracking-tight text-[var(--td-text-primary)]">
               Deck Pane 工具坞
             </h1>
-            <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">设置与插件中心</p>
+            <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">偏好设置</p>
           </div>
 
-          <nav className="space-y-1">
-            {NAV_TABS.map((tab) => {
-              const active = activeTab === tab.id;
-              // 「桌面布局」带快照数角标：一眼能看出这里存了几份布局记录
-              const badgeCount =
-                tab.id === "layout" ? layoutHistory.length : 0;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  data-testid={`nav-tab-${tab.id}`}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`flex w-full items-center justify-between gap-2 text-left px-3 py-2 rounded-xl font-medium border transition duration-150 ${
-                    active
-                      ? "bg-[var(--td-accent)] border-[var(--td-accent)] text-[var(--td-on-accent)] shadow-[0_3px_10px_rgb(var(--td-accent-rgb)/0.35)]"
-                      : "bg-gradient-to-r from-transparent via-transparent to-transparent border-[var(--td-card-border)] text-[var(--td-text-secondary)] shadow-none hover:text-[var(--td-text-primary)] hover:border-[var(--td-accent)] hover:shadow-none"
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  {tab.id === "about" && showGeneralUpdateDot && (
-                    <span
-                      data-testid="nav-about-update-dot"
-                      aria-label="发现应用新版本"
-                      className="shrink-0 inline-block h-2 w-2 rounded-full bg-rose-500 shadow-[0_0_0_2px_rgba(244,63,94,0.22)]"
-                    />
-                  )}
-                  {badgeCount > 0 && (
-                    <span
-                      data-testid="nav-layout-badge"
-                      className={`shrink-0 rounded-full px-1.5 py-[1px] text-[0.5625rem] font-semibold ${
+          <nav className="space-y-3.5" aria-label="设置分类">
+            {SETTINGS_NAV_GROUPS.map((group) => (
+              <div key={group.id} className="space-y-1">
+                <div className="px-2.5 text-[0.625rem] font-semibold tracking-wider text-[var(--td-text-muted)] uppercase">
+                  {group.label}
+                </div>
+                {group.items.map((tab) => {
+                  const active = activeTab === tab.id;
+                  const badgeCount =
+                    tab.id === "appearance" ? layoutHistory.length : 0;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      data-testid={`nav-tab-${tab.id}`}
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`flex w-full items-center justify-between gap-2 text-left px-3 py-2 rounded-xl font-medium border transition duration-150 ${
                         active
-                          ? "bg-[var(--td-on-accent)] text-[var(--td-accent)]"
-                          : "bg-[var(--td-item-bg)] text-[var(--td-text-secondary)]"
+                          ? "bg-[var(--td-accent)] border-[var(--td-accent)] text-[var(--td-on-accent)] shadow-[0_3px_10px_rgb(var(--td-accent-rgb)/0.35)]"
+                          : "bg-gradient-to-r from-transparent via-transparent to-transparent border-transparent text-[var(--td-text-secondary)] shadow-none hover:text-[var(--td-text-primary)] hover:bg-[var(--td-item-bg)] hover:shadow-none"
                       }`}
                     >
-                      {badgeCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                      <span>{tab.label}</span>
+                      {tab.id === "system" && showGeneralUpdateDot && (
+                        <span
+                          data-testid="nav-about-update-dot"
+                          aria-label="发现应用新版本"
+                          className="shrink-0 inline-block h-2 w-2 rounded-full bg-rose-500 shadow-[0_0_0_2px_rgba(244,63,94,0.22)]"
+                        />
+                      )}
+                      {badgeCount > 0 && (
+                        <span
+                          data-testid="nav-layout-badge"
+                          className={`shrink-0 rounded-full px-1.5 py-[1px] text-[0.5625rem] font-semibold ${
+                            active
+                              ? "bg-[var(--td-on-accent)] text-[var(--td-accent)]"
+                              : "bg-[var(--td-item-bg)] text-[var(--td-text-secondary)]"
+                          }`}
+                        >
+                          {badgeCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </nav>
         </div>
 
@@ -1277,11 +1276,22 @@ export function SettingsApp({
         {activeTab === "general" && (
           <>
           <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
-            <div>
-              <h2 className="text-sm font-semibold">通用与双态控制</h2>
-              <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                桌面态与边缘抽屉共享同一份卡片配置，互为双态入口
-              </p>
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-sm font-semibold">基础</h2>
+                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
+                  配置开机启动、打开方式、多虚拟桌面显示及双态呼出形式
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void toggleDrawer()}
+                className="shrink-0 px-3 py-1.5 rounded-xl border border-[var(--td-card-border)] hover:border-[var(--td-accent)] text-[0.6875rem] font-medium transition"
+              >
+                {(settings.dualModeStyle ?? "drawer") === "overlay"
+                  ? "预览双态入口"
+                  : "切换抽屉显隐"}
+              </button>
             </div>
 
             <div className="divide-y divide-[var(--td-card-border)]">
@@ -1299,26 +1309,6 @@ export function SettingsApp({
                     void updateAndSaveSettings({
                       ...settings,
                       autostart: e.target.checked,
-                    })
-                  }
-                  className="td-switch"
-                />
-              </label>
-
-              <label className="py-3 flex items-center justify-between gap-4 cursor-pointer">
-                <div>
-                  <div className="font-medium">锁定桌面卡片位置与尺寸</div>
-                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
-                    开启后禁止拖拽移动桌面卡片及右下角缩放手柄
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={settings.layoutLocked}
-                  onChange={(e) =>
-                    void updateAndSaveSettings({
-                      ...settings,
-                      layoutLocked: e.target.checked,
                     })
                   }
                   className="td-switch"
@@ -1347,7 +1337,7 @@ export function SettingsApp({
 
               <label className="py-3 flex items-center justify-between gap-4 cursor-pointer">
                 <div>
-                  <div className="font-medium">单击打开应用与文件</div>
+                  <div className="font-medium">单击打开项目</div>
                   <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
                     默认双击打开应用、文件与快捷方式；开启后单击条目即可直接打开
                   </div>
@@ -1365,73 +1355,329 @@ export function SettingsApp({
                   className="td-switch"
                 />
               </label>
+
+              <DualModeSettingsSection
+                settings={settings}
+                onUpdate={(next) => void updateAndSaveSettings(next)}
+              />
             </div>
 
-            <div className="pt-3 border-t border-[var(--td-card-border)] space-y-2.5">
+            {(settings.dualModeStyle ?? "drawer") === "drawer" ? (
+              <div className="pt-3 border-t border-[var(--td-card-border)] space-y-2.5">
+                <div>
+                  <h3 className="text-xs font-semibold text-[var(--td-text-primary)]">
+                    抽屉卡片
+                  </h3>
+                  <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
+                    桌面快捷整理默认仅驻留桌面。此处选择同时适用于边缘与快捷键呼出的侧边抽屉。
+                  </p>
+                </div>
+                {cards.filter((c) => !c.hidden).length === 0 ? (
+                  <div className="text-[0.6875rem] text-[var(--td-text-muted)] py-2">
+                    暂无可配置卡片
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    {cards
+                      .filter((c) => !c.hidden)
+                      .map((card) => {
+                        const shownInDrawer = isCardShownInDrawer(card);
+                        return (
+                          <label
+                            key={card.id}
+                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-item-bg)]/70 cursor-pointer"
+                          >
+                            <span className="min-w-0 flex items-center gap-1.5">
+                              <span className="truncate font-medium text-[var(--td-text-secondary)]">
+                                {card.title}
+                              </span>
+                              {isBusSupportedCard(card, busTypeIds) && <BusBadge size="sm" />}
+                            </span>
+                            <input
+                              type="checkbox"
+                              data-testid={`drawer-visible-toggle-${card.id}`}
+                              checked={shownInDrawer}
+                              onChange={(e) => {
+                                const nextShown = e.target.checked;
+                                const nextCards = cards.map((item) =>
+                                  item.id === card.id
+                                    ? {
+                                        ...item,
+                                        hiddenInDrawer: !nextShown,
+                                        pinnedInDrawer: nextShown,
+                                      }
+                                    : item,
+                                );
+                                setCards(nextCards);
+                                void saveCards(nextCards);
+                              }}
+                              className="td-switch"
+                            />
+                          </label>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="pt-3 border-t border-[var(--td-card-border)] text-[0.6875rem] text-[var(--td-text-secondary)]">
+                当前为「桌面态置顶覆盖」模式，直接显示全部桌面卡片（侧边抽屉卡片筛选仅在侧边态生效）。
+              </div>
+            )}
+          </section>
+
+          <section
+            id="settings-trigger"
+            className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4"
+          >
+            <div>
+              <h2 className="text-sm font-semibold">呼出方式</h2>
+              <p className="mt-0.5 text-[0.6875rem] text-[var(--td-text-secondary)]">
+                鼠标停靠边缘与快捷键均驱动同一个双态入口；停靠方向决定热区所在屏幕边
+              </p>
+            </div>
+            <div className="grid grid-cols-3 gap-2" role="group" aria-label="抽屉触发方式">
+              {TRIGGERS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-label={option.label}
+                  aria-pressed={trigger === option.id}
+                  className={`rounded-xl p-3 text-left border transition ${
+                    trigger === option.id
+                      ? "border-[var(--td-accent)] bg-[var(--td-accent)] text-[var(--td-on-accent)]"
+                      : "border-[var(--td-card-border)] bg-[var(--td-item-bg)] hover:bg-[var(--td-card-bg)]"
+                  }`}
+                  onClick={() => {
+                    if (trigger === option.id) return;
+                    setHotkeyError(null);
+                    setRecordingField(null);
+                    void updateAndSaveSettings({ ...settings, drawerTrigger: option.id });
+                  }}
+                >
+                  <span className="block font-semibold">{option.label}</span>
+                  <span className="block text-[0.6875rem] mt-1 opacity-80">{option.detail}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-5 pt-2 border-t border-[var(--td-card-border)]">
+              <div className="rounded-2xl bg-[var(--td-item-bg)] border border-[var(--td-card-border)] p-3 flex flex-col items-center gap-2 shrink-0">
+                <div className="text-[0.625rem] text-[var(--td-text-secondary)]">
+                  当前停靠：{formatDockEdgeLabel(settings.dockEdge)}
+                </div>
+                <div className="grid grid-cols-3 grid-rows-3 gap-1.5 w-52 items-center justify-items-center">
+                  <div />
+                  {EDGE_OPTIONS.filter((e) => e.id === "top").map((edge) => (
+                    <button
+                      key={edge.id}
+                      type="button"
+                      onClick={() =>
+                        void updateAndSaveSettings({
+                          ...settings,
+                          dockEdge: edge.id,
+                        })
+                      }
+                      className={`w-full px-2 py-1 rounded-lg border font-medium text-[0.6875rem] transition ${
+                        settings.dockEdge === edge.id
+                          ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)]"
+                          : "bg-[var(--td-card-bg)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
+                      }`}
+                    >
+                      {edge.label}
+                      {resolvedAdjacentEdges.includes(edge.id) ? " (跨屏)" : ""}
+                    </button>
+                  ))}
+                  <div />
+
+                  {EDGE_OPTIONS.filter((e) => e.id === "left").map((edge) => (
+                    <button
+                      key={edge.id}
+                      type="button"
+                      onClick={() =>
+                        void updateAndSaveSettings({
+                          ...settings,
+                          dockEdge: edge.id,
+                        })
+                      }
+                      className={`w-full px-2 py-1.5 rounded-lg border font-medium text-[0.6875rem] transition ${
+                        settings.dockEdge === edge.id
+                          ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)]"
+                          : "bg-[var(--td-card-bg)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
+                      }`}
+                    >
+                      {edge.label}
+                      {resolvedAdjacentEdges.includes(edge.id) ? " (跨屏)" : ""}
+                    </button>
+                  ))}
+
+                  <div className="w-full h-11 rounded-lg border border-dashed border-[var(--td-card-border)] bg-[var(--td-card-bg)] flex items-center justify-center text-[0.625rem] text-[var(--td-text-muted)]">
+                    主屏
+                  </div>
+
+                  {EDGE_OPTIONS.filter((e) => e.id === "right").map((edge) => (
+                    <button
+                      key={edge.id}
+                      type="button"
+                      onClick={() =>
+                        void updateAndSaveSettings({
+                          ...settings,
+                          dockEdge: edge.id,
+                        })
+                      }
+                      className={`w-full px-2 py-1.5 rounded-lg border font-medium text-[0.6875rem] transition ${
+                        settings.dockEdge === edge.id
+                          ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)]"
+                          : "bg-[var(--td-card-bg)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
+                      }`}
+                    >
+                      {edge.label}
+                      {resolvedAdjacentEdges.includes(edge.id) ? " (跨屏)" : ""}
+                    </button>
+                  ))}
+
+                  <div />
+                  {EDGE_OPTIONS.filter((e) => e.id === "bottom").map((edge) => (
+                    <button
+                      key={edge.id}
+                      type="button"
+                      onClick={() =>
+                        void updateAndSaveSettings({
+                          ...settings,
+                          dockEdge: edge.id,
+                        })
+                      }
+                      className={`w-full px-2 py-1 rounded-lg border font-medium text-[0.6875rem] transition ${
+                        settings.dockEdge === edge.id
+                          ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)]"
+                          : "bg-[var(--td-card-bg)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
+                      }`}
+                    >
+                      {edge.label}
+                      {resolvedAdjacentEdges.includes(edge.id) ? " (跨屏)" : ""}
+                    </button>
+                  ))}
+                  <div />
+                </div>
+              </div>
+
+              <fieldset
+                disabled={trigger === "hotkey"}
+                className="flex-1 min-w-[200px] space-y-3 disabled:opacity-50"
+              >
+                <label className="block space-y-1">
+                  <span className="font-medium text-[var(--td-text-secondary)]">
+                    边缘悬停防抖延迟（ms）
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={2000}
+                    step={10}
+                    value={settings.hoverDebounceMs}
+                    onChange={(e) => {
+                      const value = Math.max(0, Number(e.target.value) || 0);
+                      void updateAndSaveSettings({
+                        ...settings,
+                        hoverDebounceMs: value,
+                      });
+                    }}
+                    className="w-full rounded-xl px-3 py-2 border border-[var(--td-card-border)] bg-[var(--td-item-bg)] font-mono"
+                  />
+                </label>
+
+                {(settings.dualModeStyle ?? "drawer") === "drawer" && (
+                  <label className="block space-y-1">
+                    <span className="font-medium text-[var(--td-text-secondary)]">
+                      移出抽屉自动收起延迟（ms）
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={5000}
+                      step={50}
+                      value={settings.hideDelayMs}
+                      onChange={(e) => {
+                        const value = Math.max(0, Number(e.target.value) || 0);
+                        void updateAndSaveSettings({
+                          ...settings,
+                          hideDelayMs: value,
+                        });
+                      }}
+                      className="w-full rounded-xl px-3 py-2 border border-[var(--td-card-border)] bg-[var(--td-item-bg)] font-mono"
+                    />
+                  </label>
+                )}
+
+                <p className="text-[0.625rem] text-[var(--td-text-muted)]">
+                  {trigger === "hotkey"
+                    ? "鼠标热区已关闭。停靠边仍决定侧边抽屉的展开方向。"
+                    : "仅在停靠边中段 30%~70% 挂载 4px 原生感应条，避开四角与相邻显示器跨屏边。"}
+                </p>
+              </fieldset>
+            </div>
+          </section>
+
+          <section
+            id="settings-hotkeys"
+            className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3">
               <div>
-                <h3 className="text-xs font-semibold text-[var(--td-text-primary)]">
-                  侧边滑出抽屉显示卡片
-                </h3>
+                <h2 className="text-sm font-semibold">快捷键</h2>
                 <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                  桌面快捷整理默认仅驻留桌面。这里的卡片选择同时适用于边缘和快捷键呼出的抽屉。
+                  点击按键框后按下组合键即可绑定，系统自动检测冲突
                 </p>
               </div>
-              {cards.filter((c) => !c.hidden).length === 0 ? (
-                <div className="text-[0.6875rem] text-[var(--td-text-muted)] py-2">
-                  暂无可配置卡片
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-2">
-                  {cards
-                    .filter((c) => !c.hidden)
-                    .map((card) => {
-                      const shownInDrawer = isCardShownInDrawer(card);
-                      return (
-                        <label
-                          key={card.id}
-                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-item-bg)]/70 cursor-pointer"
-                        >
-                          <span className="min-w-0 flex items-center gap-1.5">
-                            <span className="truncate font-medium text-[var(--td-text-secondary)]">
-                              {card.title}
-                            </span>
-                            {isBusSupportedCard(card, busTypeIds) && <BusBadge size="sm" />}
-                          </span>
-                          <input
-                            type="checkbox"
-                            data-testid={`drawer-visible-toggle-${card.id}`}
-                            checked={shownInDrawer}
-                            onChange={(e) => {
-                              const nextShown = e.target.checked;
-                              const nextCards = cards.map((item) =>
-                                item.id === card.id
-                                  ? {
-                                      ...item,
-                                      hiddenInDrawer: !nextShown,
-                                      pinnedInDrawer: nextShown,
-                                    }
-                                  : item,
-                              );
-                              setCards(nextCards);
-                              void saveCards(nextCards);
-                            }}
-                            className="td-switch"
-                          />
-                        </label>
-                      );
-                    })}
-                </div>
-              )}
-            </div>
-
-            <div className="pt-2 flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => void toggleDrawer()}
-                className="px-3.5 py-2 rounded-xl bg-[var(--td-accent)] text-[var(--td-on-accent)] font-medium hover:bg-[var(--td-accent)] transition"
+                onClick={() => {
+                  setHotkeyError(null);
+                  setRecordingField(null);
+                  void updateAndSaveSettings(
+                    {
+                      ...settings,
+                      hotkeys: { ...DEFAULT_DOCK_SETTINGS.hotkeys },
+                    },
+                    "已恢复默认全局快捷键",
+                  );
+                }}
+                className="shrink-0 px-3 py-1.5 rounded-xl border border-[var(--td-card-border)] hover:bg-[var(--td-item-bg)] text-[0.6875rem]"
               >
-                立即切换抽屉显隐
+                恢复默认快捷键
               </button>
+            </div>
+
+            {hotkeyNotices}
+            <div className="divide-y divide-[var(--td-card-border)]">
+              {HOTKEY_FIELDS.map((field) => {
+                const isDualToggle = field.key === "toggleDrawer";
+                const label =
+                  isDualToggle && (settings.dualModeStyle ?? "drawer") === "overlay"
+                    ? "呼出 / 收起桌面覆盖态"
+                    : field.label;
+                const desc = isDualToggle
+                  ? trigger === "edge"
+                    ? "当前仅鼠标悬停触发，快捷键已停用。"
+                    : (settings.dualModeStyle ?? "drawer") === "overlay"
+                      ? "默认 Shift+Space，抬升或收起桌面覆盖态"
+                      : field.desc
+                  : field.desc;
+                return (
+                  <div
+                    key={field.key}
+                    className="py-3 flex items-center justify-between gap-3"
+                  >
+                    <div>
+                      <div className="font-medium">{label}</div>
+                      <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
+                        {desc}
+                      </div>
+                    </div>
+                    {hotkeyRecorder(field.key)}
+                  </div>
+                );
+              })}
             </div>
           </section>
           </>
@@ -1439,44 +1685,101 @@ export function SettingsApp({
 
         {activeTab === "ai" && <AiSettingsPanel />}
 
-        {activeTab === "bus" && (
+        {activeTab === "system" && (
           <div className="space-y-4">
-            <IngressGatewaySection
+            <AboutSettingsPanel
               settings={settings}
-              onSaveSettings={updateAndSaveSettings}
+              appUpdateSnapshot={appUpdateSnapshot}
+              appUpdateProgress={appUpdateProgress}
+              checkingAppUpdate={checkingAppUpdate}
+              installingAppUpdate={installingAppUpdate}
+              onUpdateSettings={updateAndSaveSettings}
+              onCheckAppUpdate={handleCheckAppUpdate}
+              onDownloadAndInstallAppUpdate={handleDownloadAndInstallAppUpdate}
+              onSkipAppVersion={handleSkipAppVersion}
+              onOpenExternalUrl={openExternalUrl}
             />
-            <BusCapabilityPanel />
+
+            <section className="rounded-2xl bg-[var(--td-card-bg)] border border-[var(--td-card-border)] overflow-hidden">
+              <button
+                type="button"
+                data-testid="system-advanced-toggle"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen((prev) => !prev)}
+                className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--td-item-bg)] transition"
+              >
+                <div>
+                  <h2 className="text-sm font-semibold">高级选项</h2>
+                  <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
+                    本地事件网关、卡片总线目录与系统桌面图标紧急还原
+                  </p>
+                </div>
+                <span className="text-[0.6875rem] text-[var(--td-text-secondary)] shrink-0">
+                  {advancedOpen ? "收起" : "展开"}
+                </span>
+              </button>
+
+              {advancedOpen && (
+                <div className="px-5 pb-5 pt-2 border-t border-[var(--td-card-border)] space-y-4">
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-item-bg)] p-3.5">
+                    <div>
+                      <div className="font-medium">恢复桌面图标</div>
+                      <div className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
+                        如果隐藏系统桌面图标后出现异常，可在此一键强制恢复显示
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleRestoreDesktopIcons()}
+                      className="shrink-0 px-3.5 py-2 rounded-xl bg-[var(--td-warning)] text-[var(--td-on-accent)] font-medium hover:opacity-95"
+                    >
+                      恢复桌面图标
+                    </button>
+                  </div>
+                  <IngressGatewaySection
+                    settings={settings}
+                    onSaveSettings={updateAndSaveSettings}
+                  />
+                  <BusCapabilityPanel />
+                </div>
+              )}
+            </section>
           </div>
-        )}
-
-        {activeTab === "storage" && <StorageSettingsPanel />}
-
-        {activeTab === "sync" && <SyncSettingsPanel />}
-
-        {activeTab === "about" && (
-          <AboutSettingsPanel
-            settings={settings}
-            appUpdateSnapshot={appUpdateSnapshot}
-            appUpdateProgress={appUpdateProgress}
-            checkingAppUpdate={checkingAppUpdate}
-            installingAppUpdate={installingAppUpdate}
-            onUpdateSettings={updateAndSaveSettings}
-            onCheckAppUpdate={handleCheckAppUpdate}
-            onDownloadAndInstallAppUpdate={handleDownloadAndInstallAppUpdate}
-            onSkipAppVersion={handleSkipAppVersion}
-            onOpenExternalUrl={openExternalUrl}
-          />
         )}
 
         {activeTab === "reminders" && (
           <>
             <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
-              <div>
-                <h2 className="text-sm font-semibold">提醒通道</h2>
-                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                  到点提醒走哪条路；卡片自己的设置优先级更高，这里是全局默认
-                </p>
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold">提醒通道</h2>
+                  <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
+                    到点提醒走哪条路；卡片自己的设置优先级更高，这里是全局默认
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="reminder-send-test"
+                  onClick={() => {
+                    setReminderTestNotice("已发送，15 秒后到点");
+                    void reminderCreateTest()
+                      .then(() => setReminderTestNotice("已发送，15 秒后到点，留意屏幕顶部"))
+                      .catch((err: unknown) =>
+                        setReminderTestNotice(
+                          err instanceof Error ? err.message : "发送测试提醒失败",
+                        ),
+                      );
+                  }}
+                  className="shrink-0 rounded-lg border border-[var(--td-card-border)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--td-text-secondary)] hover:border-[var(--td-accent)] hover:text-[var(--td-text-primary)] transition"
+                >
+                  发送测试（15 秒后）
+                </button>
               </div>
+              {reminderTestNotice && (
+                <div className="text-[0.6875rem] text-[var(--td-accent)]">
+                  {reminderTestNotice}
+                </div>
+              )}
               <div className="space-y-2">
                 {[
                   {
@@ -1681,7 +1984,7 @@ export function SettingsApp({
                   <div>
                     <div className="font-medium">胶囊常驻显示</div>
                     <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
-                      开启后胶囊一直挂在屏幕顶部；没有待提醒时保持折叠态，显示「没有待提醒」
+                      开启后一直挂在屏幕顶部；关闭时无提醒 5 分钟后自动回收释放资源
                     </div>
                   </div>
                   <input
@@ -1700,318 +2003,60 @@ export function SettingsApp({
                     className="td-switch"
                   />
                 </label>
-              <div className="flex items-center justify-between gap-4 border-t border-[var(--td-card-border)] pt-3">
-                <div>
-                  <div className="font-medium">隐藏 5 分钟后自动回收</div>
-                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
-                    下次到点重新创建；常驻会一直占着屏幕顶部一条，所以不做成开关
-                  </div>
-                </div>
-                <span className="rounded-full bg-[var(--td-item-bg)] px-2 py-0.5 text-[0.5625rem] font-semibold text-[var(--td-accent)]">
-                  固定行为
-                </span>
-              </div>
-            </section>
-
-            <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-3">
-              <div>
-                <h2 className="text-sm font-semibold">验证一下</h2>
-                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                  生成一条 15 秒后的提醒，用来确认从数据到弹出的整条链路是通的
-                </p>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  data-testid="reminder-send-test"
-                  onClick={() => {
-                    setReminderTestNotice("已发送，15 秒后到点");
-                    void reminderCreateTest()
-                      .then(() => setReminderTestNotice("已发送，15 秒后到点，留意屏幕顶部"))
-                      .catch((err: unknown) =>
-                        setReminderTestNotice(
-                          err instanceof Error ? err.message : "发送测试提醒失败",
-                        ),
-                      );
-                  }}
-                  className="rounded-lg px-3 py-1.5 text-[0.6875rem] font-semibold text-[var(--td-on-accent)]"
-                  style={{ background: "var(--td-accent)" }}
-                >
-                  发送测试提醒
-                </button>
-                <span className="text-[0.6875rem] text-[var(--td-text-secondary)]">
-                  {reminderTestNotice ?? "测试提醒不会进入待办，也不会被统计"}
-                </span>
-              </div>
             </section>
           </>
         )}
 
-        {activeTab === "edge" && (
-          <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-5">
-            <div>
-              <h2 className="text-sm font-semibold">抽屉触发方式</h2>
-              <p className="mt-1 text-[0.6875rem] text-[var(--td-text-secondary)]">
-                两种方式打开同一个抽屉，共享卡片、排序和分页。可在「通用与双态」中选择显示的卡片。
-              </p>
-            </div>
-            <div className="grid grid-cols-3 gap-2" role="group" aria-label="抽屉触发方式">
-              {TRIGGERS.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  aria-label={option.label}
-                  aria-pressed={trigger === option.id}
-                  className={`rounded-xl p-3 text-left border transition ${
-                    trigger === option.id
-                      ? "border-[var(--td-accent)] bg-[var(--td-accent)] text-[var(--td-on-accent)]"
-                      : "border-[var(--td-card-border)] bg-[var(--td-item-bg)] hover:bg-[var(--td-card-bg)]"
-                  }`}
-                  onClick={() => {
-                    if (trigger === option.id) return;
-                    setHotkeyError(null);
-                    setRecordingField(null);
-                    void updateAndSaveSettings({ ...settings, drawerTrigger: option.id });
-                  }}
-                >
-                  <span className="block font-semibold">{option.label}</span>
-                  <span className="block text-[0.6875rem] mt-1 opacity-80">{option.detail}</span>
-                </button>
-              ))}
-            </div>
-            {trigger !== "edge" && (
-              <div className="flex gap-2 items-center justify-between">
-                <div>
-                  <div className="font-medium">呼出 / 收起抽屉</div>
-                  <div className="mt-1 text-[0.6875rem] text-[var(--td-text-secondary)]">
-                    点击按键框重新录制。居中置顶，按同一快捷键收起。
-                  </div>
-                </div>
-                {hotkeyRecorder("toggleDrawer")}
-              </div>
-            )}
-            {hotkeyNotices}
-            <div>
-              <h3 className="font-semibold">抽屉方向与热区</h3>
-              <p className="mt-1 text-[0.6875rem] text-[var(--td-text-secondary)]">
-                {trigger === "hotkey"
-                  ? "鼠标热区已关闭。停靠边仍决定抽屉的横向或纵向布局。"
-                  : "仅在停靠边中段 30%~70% 挂载 4px 原生感应条，避开屏幕四角与相邻显示器跨屏边"}
-              </p>
-            </div>
-
-            <div className="rounded-2xl bg-[var(--td-item-bg)] border border-[var(--td-card-border)] p-4 flex flex-col items-center gap-3">
-              <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
-                可视化四向边缘选择（当前停靠：{settings.dockEdge}）
-              </div>
-              <div className="grid grid-cols-3 grid-rows-3 gap-2 w-72 items-center justify-items-center">
-                <div />
-                {EDGE_OPTIONS.filter((e) => e.id === "top").map((edge) => (
+        {activeTab === "appearance" && (
+          <div className="space-y-4">
+            <div
+              className="inline-flex rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] p-1 gap-1"
+              role="tablist"
+              aria-label="外观分组"
+            >
+              {(
+                [
+                  { id: "themes", label: "主题" },
+                  { id: "layout", label: `布局${layoutHistory.length > 0 ? ` (${layoutHistory.length})` : ""}` },
+                ] as const
+              ).map((item) => {
+                const selected = appearanceSection === item.id;
+                return (
                   <button
-                    key={edge.id}
+                    key={item.id}
                     type="button"
-                    onClick={() =>
-                      void updateAndSaveSettings({
-                        ...settings,
-                        dockEdge: edge.id,
-                      })
-                    }
-                    className={`w-full px-3 py-1.5 rounded-lg border font-medium transition ${
-                      settings.dockEdge === edge.id
-                        ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)]"
-                        : "bg-[var(--td-card-bg)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
+                    role="tab"
+                    data-testid={`appearance-section-${item.id}`}
+                    aria-selected={selected}
+                    onClick={() => setAppearanceSection(item.id)}
+                    className={`rounded-lg px-3.5 py-1.5 text-[0.75rem] font-medium transition ${
+                      selected
+                        ? "bg-[var(--td-accent)] text-[var(--td-on-accent)]"
+                        : "text-[var(--td-text-secondary)] hover:text-[var(--td-text-primary)]"
                     }`}
                   >
-                    {edge.label}
-                    {resolvedAdjacentEdges.includes(edge.id) ? " (相邻屏冲突)" : ""}
+                    {item.label}
                   </button>
-                ))}
-                <div />
-
-                {EDGE_OPTIONS.filter((e) => e.id === "left").map((edge) => (
-                  <button
-                    key={edge.id}
-                    type="button"
-                    onClick={() =>
-                      void updateAndSaveSettings({
-                        ...settings,
-                        dockEdge: edge.id,
-                      })
-                    }
-                    className={`w-full px-3 py-2 rounded-lg border font-medium transition ${
-                      settings.dockEdge === edge.id
-                        ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)]"
-                        : "bg-[var(--td-card-bg)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
-                    }`}
-                  >
-                    {edge.label}
-                    {resolvedAdjacentEdges.includes(edge.id) ? " (相邻屏冲突)" : ""}
-                  </button>
-                ))}
-
-                <div className="w-full h-16 rounded-xl border-2 border-dashed border-[var(--td-card-border)] bg-[var(--td-card-bg)] flex items-center justify-center text-[0.6875rem] text-[var(--td-text-muted)]">
-                  主显示器屏幕
-                </div>
-
-                {EDGE_OPTIONS.filter((e) => e.id === "right").map((edge) => (
-                  <button
-                    key={edge.id}
-                    type="button"
-                    onClick={() =>
-                      void updateAndSaveSettings({
-                        ...settings,
-                        dockEdge: edge.id,
-                      })
-                    }
-                    className={`w-full px-3 py-2 rounded-lg border font-medium transition ${
-                      settings.dockEdge === edge.id
-                        ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)]"
-                        : "bg-[var(--td-card-bg)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
-                    }`}
-                  >
-                    {edge.label}
-                    {resolvedAdjacentEdges.includes(edge.id) ? " (相邻屏冲突)" : ""}
-                  </button>
-                ))}
-
-                <div />
-                {EDGE_OPTIONS.filter((e) => e.id === "bottom").map((edge) => (
-                  <button
-                    key={edge.id}
-                    type="button"
-                    onClick={() =>
-                      void updateAndSaveSettings({
-                        ...settings,
-                        dockEdge: edge.id,
-                      })
-                    }
-                    className={`w-full px-3 py-1.5 rounded-lg border font-medium transition ${
-                      settings.dockEdge === edge.id
-                        ? "bg-[var(--td-accent)] text-[var(--td-on-accent)] border-[var(--td-accent)]"
-                        : "bg-[var(--td-card-bg)] border-[var(--td-card-border)] hover:border-[var(--td-accent)]"
-                    }`}
-                  >
-                    {edge.label}
-                    {resolvedAdjacentEdges.includes(edge.id) ? " (相邻屏冲突)" : ""}
-                  </button>
-                ))}
-                <div />
-              </div>
+                );
+              })}
             </div>
 
-            <fieldset disabled={trigger === "hotkey"} className="grid grid-cols-2 gap-4 disabled:opacity-50">
-              <label className="block space-y-1.5">
-                <span className="font-medium text-[var(--td-text-secondary)]">
-                  边缘悬停防抖延迟（ms）
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  max={2000}
-                  step={10}
-                  value={settings.hoverDebounceMs}
-                  onChange={(e) => {
-                    const value = Math.max(0, Number(e.target.value) || 0);
-                    void updateAndSaveSettings({
-                      ...settings,
-                      hoverDebounceMs: value,
-                    });
-                  }}
-                  className="w-full rounded-xl px-3 py-2 border border-[var(--td-card-border)] bg-[var(--td-item-bg)] font-mono"
-                />
-              </label>
-
-
-              <label className="block space-y-1.5">
-                <span className="font-medium text-[var(--td-text-secondary)]">
-                  移出抽屉自动收起延迟（ms）
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  max={5000}
-                  step={50}
-                  value={settings.hideDelayMs}
-                  onChange={(e) => {
-                    const value = Math.max(0, Number(e.target.value) || 0);
-                    void updateAndSaveSettings({
-                      ...settings,
-                      hideDelayMs: value,
-                    });
-                  }}
-                  className="w-full rounded-xl px-3 py-2 border border-[var(--td-card-border)] bg-[var(--td-item-bg)] font-mono"
-                />
-              </label>
-            </fieldset>
-          </section>
-        )}
-
-        {activeTab === "hotkeys" && (
-          <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-sm font-semibold">全局快捷键录制</h2>
-                <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                  点击对应按键框后按下组合键即可绑定，系统会自动检测跨动作冲突
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setHotkeyError(null);
-                  setRecordingField(null);
-                  void updateAndSaveSettings(
-                    {
-                      ...settings,
-                      hotkeys: { ...DEFAULT_DOCK_SETTINGS.hotkeys },
-                    },
-                    "已恢复默认全局快捷键",
-                  );
-                }}
-                className="px-3 py-1.5 rounded-xl border border-[var(--td-card-border)] hover:bg-[var(--td-item-bg)] text-[0.6875rem]"
-              >
-                恢复默认快捷键
-              </button>
-            </div>
-
-            {hotkeyNotices}
-            <div className="space-y-2.5">
-              {HOTKEY_FIELDS.map((field) => (
-                <div
-                  key={field.key}
-                  className="flex items-center justify-between p-3 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-item-bg)]/70"
-                >
-                  <div>
-                    <div className="font-medium">{field.label}</div>
-                    <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
-                      {field.key === "toggleDrawer" && trigger === "edge"
-                        ? "当前仅鼠标悬停，快捷键已停用。可在「边缘与热区」开启。"
-                        : field.desc}
-                    </div>
-                  </div>
-                  {hotkeyRecorder(field.key)}
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {activeTab === "themes" && (
+            {appearanceSection === "themes" && (
           <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="text-sm font-semibold">主题与外观</h2>
+                <h2 className="text-sm font-semibold">外观</h2>
                 <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                  字体与字号、主题风格、卡片透明度与悬浮球外观；桌面布局记录已独立成左侧「桌面布局」页签
+                  字体与字号、主题风格、卡片透明度与控制岛外观
                 </p>
               </div>
               <button
                 type="button"
                 data-testid="themes-open-layout"
-                onClick={() => setActiveTab("layout")}
+                onClick={() => setAppearanceSection("layout")}
                 className="shrink-0 rounded-lg border border-[var(--td-card-border)] px-2.5 py-1 text-[0.625rem] text-[var(--td-text-secondary)] transition hover:border-[var(--td-accent)] hover:text-[var(--td-text-primary)]"
               >
-                查看桌面布局快照 →
+                布局 →
               </button>
             </div>
 
@@ -2031,7 +2076,7 @@ export function SettingsApp({
             <div className="rounded-xl border border-[var(--td-card-border)] p-3 space-y-2.5">
               <div>
                 <h3 className="text-xs font-medium text-[var(--td-text-primary)]">
-                  主题风格与卡片透明度
+                  主题风格
                 </h3>
                 <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                   切换内置主题与已启用插件贡献的主题；卡片透明度可单独微调
@@ -2391,13 +2436,39 @@ export function SettingsApp({
           </section>
         )}
 
-        {activeTab === "layout" && (
-          <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
+        {appearanceSection === "layout" && (
+          <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-5">
             <div>
               <h2 className="text-sm font-semibold">桌面布局</h2>
               <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                拖动卡片、翻页与重排都会自动留档；可随时保存当前布局、一键回滚，或清理未收藏的记录
+                管理布局自适应策略、锁定卡片位置以及历史快照回滚
               </p>
+            </div>
+
+            <div className="space-y-4 pb-4 border-b border-[var(--td-card-border)]">
+              <DesktopLayoutModeSection
+                settings={settings}
+                onUpdate={(next) => void updateAndSaveSettings(next)}
+              />
+              <label className="pt-2 flex items-center justify-between gap-4 cursor-pointer border-t border-[var(--td-card-border)]">
+                <div>
+                  <div className="font-medium">锁定卡片布局</div>
+                  <div className="text-[0.6875rem] text-[var(--td-text-secondary)]">
+                    开启后禁止拖拽移动桌面卡片及右下角缩放手柄
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.layoutLocked}
+                  onChange={(e) =>
+                    void updateAndSaveSettings({
+                      ...settings,
+                      layoutLocked: e.target.checked,
+                    })
+                  }
+                  className="td-switch"
+                />
+              </label>
             </div>
 
             <LayoutHistoryPanel
@@ -2497,6 +2568,8 @@ export function SettingsApp({
               }}
             />
           </section>
+            )}
+          </div>
         )}
 
         {activeTab === "plugins" && (
@@ -2628,7 +2701,7 @@ export function SettingsApp({
         {activeTab === "privacy" && (
           <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-4">
             <div>
-              <h2 className="text-sm font-semibold">隐私与安全</h2>
+              <h2 className="text-sm font-semibold">隐私锁</h2>
               <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
                 密钥保险箱与邮箱聚合在锁定时不挂载正文，解锁优先使用 Windows Hello
               </p>
@@ -2812,89 +2885,136 @@ export function SettingsApp({
         )}
 
         {activeTab === "data" && (
-          <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-5">
-            <div>
-              <h2 className="text-sm font-semibold">数据目录、备份与紧急还原</h2>
-              <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
-                支持便携式自定义数据根目录、JSON 备份导出导入以及系统桌面图标一键恢复
-              </p>
+          <div className="space-y-4">
+            <div
+              className="inline-flex rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] p-1 gap-1"
+              role="tablist"
+              aria-label="数据分组"
+            >
+              {(
+                [
+                  { id: "sync", label: "云同步" },
+                  { id: "backup", label: "备份" },
+                  { id: "storage", label: "存储" },
+                ] as const
+              ).map((item) => {
+                const selected = dataSection === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    data-testid={`data-section-${item.id}`}
+                    aria-selected={selected}
+                    onClick={() => setDataSection(item.id)}
+                    className={`rounded-lg px-3.5 py-1.5 text-[0.75rem] font-medium transition ${
+                      selected
+                        ? "bg-[var(--td-accent)] text-[var(--td-on-accent)]"
+                        : "text-[var(--td-text-secondary)] hover:text-[var(--td-text-primary)]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
             </div>
 
-            <div className="space-y-2">
-              <label className="block font-medium text-[var(--td-text-secondary)]">
-                自定义数据目录（customDataDir）
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={dataDirDraft}
-                  onChange={(e) => setDataDirDraft(e.target.value)}
-                  placeholder="自定义数据根目录（留空使用程序同级 data/ 或 AppData）"
-                  className="flex-1 rounded-xl px-3 py-2 border border-[var(--td-card-border)] bg-[var(--td-item-bg)] font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={() =>
-                    void updateAndSaveSettings(
-                      {
-                        ...settings,
-                        customDataDir: dataDirDraft.trim() || undefined,
-                      },
-                      "数据目录配置已保存（重启应用后切换至新目录）",
-                    )
-                  }
-                  className="px-4 py-2 rounded-xl bg-[var(--td-accent)] text-[var(--td-on-accent)] font-medium hover:bg-[var(--td-accent)] shrink-0"
-                >
-                  保存目录
-                </button>
-              </div>
-            </div>
+            {dataSection === "sync" && <SyncSettingsPanel />}
 
-            <div className="pt-2 border-t border-[var(--td-card-border)] flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => void handleExportBackup()}
-                className="px-3.5 py-2 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] hover:bg-[var(--td-item-bg)] font-medium"
-              >
-                导出配置备份 JSON
-              </button>
+            {dataSection === "storage" && <StorageSettingsPanel />}
 
-              <button
-                type="button"
-                onClick={() => {
-                  void (async () => {
-                    try {
-                      const dir = await openDataDir();
-                      setStatusNotice(dir ? `已打开数据目录：${dir}` : "已请求打开数据目录");
-                    } catch (err) {
-                      setStatusNotice(err instanceof Error ? err.message : "打开数据目录失败");
-                    }
-                  })();
-                }}
-                className="px-3.5 py-2 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] hover:bg-[var(--td-item-bg)] font-medium"
-              >
-                打开数据目录
-              </button>
+            {dataSection === "backup" && (
+              <section className="rounded-2xl bg-[var(--td-card-bg)] p-5 border border-[var(--td-card-border)] space-y-5">
+                <div>
+                  <h2 className="text-sm font-semibold">备份</h2>
+                  <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
+                    导出或导入配置快照，或快速打开本地数据根目录
+                  </p>
+                </div>
 
-              <label className="px-3.5 py-2 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] hover:bg-[var(--td-item-bg)] font-medium cursor-pointer">
-                导入配置备份 JSON
-                <input
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={(e) => void handleImportBackup(e)}
-                  className="hidden"
-                />
-              </label>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleExportBackup()}
+                    className="px-3.5 py-2 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] hover:bg-[var(--td-item-bg)] font-medium"
+                  >
+                    导出配置备份 JSON
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => void handleRestoreDesktopIcons()}
-                className="px-3.5 py-2 rounded-xl bg-[var(--td-warning)] text-[var(--td-on-accent)] font-medium hover:bg-[var(--td-warning)]"
-              >
-                一键还原系统桌面图标
-              </button>
-            </div>
-          </section>
+                  <label className="px-3.5 py-2 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] hover:bg-[var(--td-item-bg)] font-medium cursor-pointer">
+                    导入配置备份 JSON
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      onChange={(e) => void handleImportBackup(e)}
+                      className="hidden"
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void (async () => {
+                        try {
+                          const dir = await openDataDir();
+                          setStatusNotice(dir ? `已打开数据目录：${dir}` : "已请求打开数据目录");
+                        } catch (err) {
+                          setStatusNotice(err instanceof Error ? err.message : "打开数据目录失败");
+                        }
+                      })();
+                    }}
+                    className="px-3.5 py-2 rounded-xl border border-[var(--td-card-border)] bg-[var(--td-card-bg)] hover:bg-[var(--td-item-bg)] font-medium"
+                  >
+                    打开数据目录
+                  </button>
+                </div>
+
+                <div className="pt-3 border-t border-[var(--td-card-border)]">
+                  <button
+                    type="button"
+                    aria-expanded={customDirOpen}
+                    onClick={() => setCustomDirOpen((prev) => !prev)}
+                    className="text-[0.75rem] font-medium text-[var(--td-text-secondary)] hover:text-[var(--td-text-primary)] flex items-center gap-1.5"
+                  >
+                    <span>自定义数据目录</span>
+                    <span className="text-[0.6875rem]">{customDirOpen ? "收起" : "展开"}</span>
+                  </button>
+
+                  {customDirOpen && (
+                    <div className="mt-3 space-y-2">
+                      <p className="text-[0.6875rem] text-[var(--td-text-secondary)]">
+                        留空时默认使用程序同级 data/ 或系统用户目录；修改后重启生效
+                      </p>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={dataDirDraft}
+                          onChange={(e) => setDataDirDraft(e.target.value)}
+                          placeholder="输入自定义数据根目录路径"
+                          className="flex-1 rounded-xl px-3 py-2 border border-[var(--td-card-border)] bg-[var(--td-item-bg)] font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updateAndSaveSettings(
+                              {
+                                ...settings,
+                                customDataDir: dataDirDraft.trim() || undefined,
+                              },
+                              "数据目录配置已保存（重启应用后切换至新目录）",
+                            )
+                          }
+                          className="px-4 py-2 rounded-xl bg-[var(--td-accent)] text-[var(--td-on-accent)] font-medium shrink-0"
+                        >
+                          保存目录
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+          </div>
         )}
       </main>
       </div>

@@ -213,7 +213,7 @@ export function StorageSettingsPanel() {
           <div className="min-w-0 flex-1 space-y-0.5">
             <div className="flex items-center gap-2">
               <HardDrive className="w-4 h-4 text-[var(--td-accent)]" />
-              <h2 className="text-sm font-semibold text-[var(--td-text-primary)]">存储与缓存管理</h2>
+              <h2 className="text-sm font-semibold text-[var(--td-text-primary)]">存储空间</h2>
             </div>
             <p className={LABEL_CLS}>
               按风险分级展示本地占用：安全缓存可无损重建，历史冗余需二次确认，核心数据永久只读
@@ -287,7 +287,7 @@ export function StorageSettingsPanel() {
               <div className="space-y-0.5">
                 <div className="flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-[var(--td-accent)]" />
-                  <h3 className="text-sm font-semibold text-[var(--td-text-primary)]">A. 安全缓存（无损可重建）</h3>
+                  <h3 className="text-sm font-semibold text-[var(--td-text-primary)]">临时缓存</h3>
                 </div>
                 <p className={LABEL_CLS}>
                   清理后仅会在下次访问时自动重建，无需二次确认。运行中的{" "}
@@ -346,7 +346,7 @@ export function StorageSettingsPanel() {
               <div className="space-y-0.5">
                 <div className="flex items-center gap-1.5">
                   <AlertTriangle className="w-3.5 h-3.5 text-[var(--td-text-primary)]" />
-                  <h3 className="text-sm font-semibold text-[var(--td-text-primary)]">B. 历史与冗余数据（需确认）</h3>
+                  <h3 className="text-sm font-semibold text-[var(--td-text-primary)]">历史记录</h3>
                 </div>
                 <p className={LABEL_CLS}>请勾选需要清理的历史记录或快照备份；执行前会要求页内二次确认</p>
               </div>
@@ -370,7 +370,7 @@ export function StorageSettingsPanel() {
             </div>
 
             {historyItems.length === 0 ? (
-              <div className={`${ROW_CLS} text-xs text-[var(--td-text-muted)]`}>暂无历史与冗余条目</div>
+              <div className={`${ROW_CLS} text-xs text-[var(--td-text-muted)]`}>暂无历史记录</div>
             ) : (
               <div className="space-y-2">
                 {historyItems.map((item) => (
@@ -494,7 +494,7 @@ export function StorageSettingsPanel() {
             <div className="space-y-0.5">
               <div className="flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-[var(--td-accent)]" />
-                <h3 className="text-sm font-semibold text-[var(--td-text-primary)]">C. 核心受保护数据（只读，绝不清理）</h3>
+                <h3 className="text-sm font-semibold text-[var(--td-text-primary)]">核心数据</h3>
               </div>
               <p className={LABEL_CLS}>
                 密钥保险箱、AI 密钥、笔记与核心配置仅做占用盘点与目录定位，不提供任何清理操作

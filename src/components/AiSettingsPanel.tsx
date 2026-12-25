@@ -342,7 +342,7 @@ export function AiSettingsPanel() {
           <div className="flex items-start gap-2.5">
             <Bot className="w-4 h-4 mt-0.5 text-[var(--td-accent)] shrink-0" />
             <div>
-              <h2 className="text-sm font-semibold text-[var(--td-text-primary)]">模型服务商（Provider）</h2>
+              <h2 className="text-sm font-semibold text-[var(--td-text-primary)]">模型服务</h2>
               <p className={`${LABEL_CLS} mt-0.5`}>API Key 使用系统 DPAPI 加密存储，设置页绝不回显明文</p>
             </div>
           </div>
@@ -498,7 +498,7 @@ export function AiSettingsPanel() {
       {/* 2. 上下文与执行策略 */}
       <section className={SECTION_CLS}>
         <div>
-          <h2 className="text-sm font-semibold text-[var(--td-text-primary)]">上下文与执行策略</h2>
+          <h2 className="text-sm font-semibold text-[var(--td-text-primary)]">对话策略</h2>
           <p className={`${LABEL_CLS} mt-0.5`}>控制长对话自动摘要压缩、闲置新会话与写操作确认策略</p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

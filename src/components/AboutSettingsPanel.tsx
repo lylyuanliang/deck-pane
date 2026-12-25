@@ -132,7 +132,7 @@ export function AboutSettingsPanel({
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold">版本与在线更新</h2>
+            <h2 className="text-sm font-semibold">版本更新</h2>
             <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
               仅从 GitHub Releases 拉取正式版本与签名校验包，支持低频静默检查与开关控制
             </p>
@@ -324,7 +324,7 @@ export function AboutSettingsPanel({
 
       <section className="rounded-2xl td-surface p-5 border td-border-soft space-y-3">
         <div>
-          <h2 className="text-sm font-semibold">GitHub 仓库与资源</h2>
+          <h2 className="text-sm font-semibold">相关链接</h2>
           <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
             点击在系统默认浏览器中打开对应仓库页面
           </p>

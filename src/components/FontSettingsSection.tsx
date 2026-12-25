@@ -359,7 +359,7 @@ export function FontSettingsSection({
       <div className="flex items-start justify-between gap-2">
         <div>
           <h3 className="text-xs font-medium text-[var(--td-text-primary)]">
-            字体与字号
+            字体
           </h3>
           <p className="text-[0.6875rem] text-[var(--td-text-secondary)] mt-0.5">
             作用于桌面卡片、边缘抽屉、设置中心及提醒胶囊，调用本机已安装字体实时渲染
