@@ -151,10 +151,22 @@ export interface SyncConfig {
   cardOverrides: Record<string, boolean>;
 }
 
+/** 双态展现形式：侧边滑出抽屉（默认） / 桌面态临时置顶覆盖所有应用 */
+export type DualModeStyle = "drawer" | "overlay";
+
+/** 桌面布局模式：经典栅格（默认）/ 弹性卡片自适应 */
+export type DesktopLayoutMode = "grid" | "elastic";
+
 export interface DockSettings {
   themeId: string;
   dockEdge: DockEdge;
   drawerTrigger?: "edge" | "hotkey" | "both";
+  /** 双态展现形式：侧边态（默认）/ 桌面态临时置顶覆盖 */
+  dualModeStyle?: DualModeStyle;
+  /** 是否在所有 Windows 虚拟桌面上显示桌面画布（默认开启） */
+  showOnAllVirtualDesktops?: boolean;
+  /** 桌面布局模式：经典栅格（默认）/ 弹性卡片自适应 */
+  desktopLayoutMode?: DesktopLayoutMode;
   hoverDebounceMs: number;
   hideDelayMs: number;
   fullscreenQuiet: boolean;

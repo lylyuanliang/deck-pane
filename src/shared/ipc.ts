@@ -599,6 +599,10 @@ export interface IpcEventMap {
     screenY: number;
     occluded: boolean;
   };
+  /** 桌面态顶层覆盖模式开关变更广播 */
+  "desktop:overlay-changed": boolean;
+  /** 桌面态顶层覆盖模式细分广播（none / manual / cardPeek） */
+  "desktop:overlay-mode-changed": "none" | "manual" | "cardPeek";
   /** 桌面新增、删除或重命名快捷方式/文件夹/文件时的实时推送快照 */
   "desktop:shortcuts-changed": DesktopShortcutsChangedPayload;
   "card:reveal": { cardId: string };
@@ -959,6 +963,16 @@ export function toggleDrawer(): Promise<boolean> {
 /** 隐藏并挂起边缘抽屉窗口 */
 export function hideDrawer(): Promise<void> {
   return safeInvoke("hide_drawer", undefined, () => undefined);
+}
+
+/** 设置桌面态顶层覆盖模式（true=置顶覆盖所有应用，false=沉回桌面层） */
+export function setDesktopOverlay(enabled: boolean): Promise<void> {
+  return safeInvoke("set_desktop_overlay", { enabled }, () => undefined);
+}
+
+/** 切换桌面态顶层覆盖模式并返回最新状态 */
+export function toggleDesktopOverlay(): Promise<boolean> {
+  return safeInvoke("toggle_desktop_overlay", undefined, () => false);
 }
 
 /** 查询主显示器四个方向上是否存在相邻显示器 */

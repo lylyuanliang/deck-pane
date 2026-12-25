@@ -12,6 +12,7 @@ import { DESKTOP_MODAL_ROOT_ID } from "../components/ModalPortal";
 
 import { DeckContextMenuHost } from "../components/DeckContextMenuHost";
 import { DeckTooltipHost } from "../components/DeckTooltipHost";
+import { DesktopOverlayBackdrop } from "../components/DesktopOverlayBackdrop";
 import { AmbientClock } from "../components/AmbientClock";
 import { BottomCapsuleDock } from "../components/BottomCapsuleDock";
 import { FloatingStack } from "../components/FloatingStack";
@@ -174,7 +175,11 @@ export function DesktopApp() {
 
   );
   const [viewportHeight, setViewportHeight] = useState(() => Math.max(window.innerHeight, 240));
-  const previousViewportRef = useRef({ width: window.innerWidth, height: window.innerHeight });
+  const previousViewportRef = useRef<{ width: number; height: number; scaleFactor?: number }>({
+    width: window.innerWidth,
+    height: window.innerHeight,
+    scaleFactor: window.devicePixelRatio || 1,
+  });
   const viewportInitializedRef = useRef(false);
 
   const [page, setPage] = useState(() => Number(window.localStorage.getItem("td_desktop_page") ?? 0) || 0);
@@ -299,21 +304,38 @@ export function DesktopApp() {
 
   });
 
+  const desktopLayoutModeRef = useRef(settings.desktopLayoutMode);
+  desktopLayoutModeRef.current = settings.desktopLayoutMode;
+
   useEffect(() => {
     if (viewportInitializedRef.current || cards.length === 0) return;
     viewportInitializedRef.current = true;
-    const target = { width: window.innerWidth, height: window.innerHeight };
+    const scaleFactor = window.devicePixelRatio || 1;
+    const target = { width: window.innerWidth, height: window.innerHeight, scaleFactor };
     try {
       const stored = window.localStorage.getItem("td_active_viewport_v1");
-      const match = stored?.match(/^(\d+)x(\d+)$/);
+      const match = stored?.match(/^(\d+)x(\d+)(?:@(\d+))?$/);
       if (match) {
-        const source = { width: Number(match[1]), height: Number(match[2]) };
+        const source = {
+          width: Number(match[1]),
+          height: Number(match[2]),
+          scaleFactor: match[3] ? Number(match[3]) / 100 : scaleFactor,
+        };
         previousViewportRef.current = source;
-        if ((source.width !== target.width || source.height !== target.height) && handleViewportChange(source, target)) {
+        const dimsChanged =
+          source.width !== target.width ||
+          source.height !== target.height ||
+          (desktopLayoutModeRef.current === "elastic" &&
+            Math.round((source.scaleFactor ?? 1) * 100) !== Math.round(scaleFactor * 100));
+        if (dimsChanged && handleViewportChange(source, target)) {
           previousViewportRef.current = target;
         }
       } else {
-        window.localStorage.setItem("td_active_viewport_v1", `${target.width}x${target.height}`);
+        const initialKey =
+          desktopLayoutModeRef.current === "elastic"
+            ? `${target.width}x${target.height}@${Math.round(scaleFactor * 100)}`
+            : `${target.width}x${target.height}`;
+        window.localStorage.setItem("td_active_viewport_v1", initialKey);
       }
     } catch { /* 受限存储环境不阻塞应用 */ }
   }, [cards, handleViewportChange]);
@@ -321,19 +343,26 @@ export function DesktopApp() {
   useEffect(() => {
     let timer: number | undefined;
     const onResize = () => {
-      const target = { width: window.innerWidth, height: window.innerHeight };
+      const target = {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        scaleFactor: window.devicePixelRatio || 1,
+      };
       if (target.width < 320 || target.height < 240) return;
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         const source = previousViewportRef.current;
         setViewportWidth(target.width);
         setViewportHeight(target.height);
-        if (source.width === target.width && source.height === target.height) return;
+        const scaleChanged =
+          desktopLayoutModeRef.current === "elastic" &&
+          Math.round((source.scaleFactor ?? 1) * 100) !== Math.round(target.scaleFactor * 100);
+        if (source.width === target.width && source.height === target.height && !scaleChanged) return;
         if (handleViewportChange(source, target)) previousViewportRef.current = target;
       }, 120);
     };
     const onRollback = (event: Event) => {
-      const source = (event as CustomEvent<{ width: number; height: number }>).detail;
+      const source = (event as CustomEvent<{ width: number; height: number; scaleFactor?: number }>).detail;
       if (source && source.width > 0 && source.height > 0) previousViewportRef.current = source;
     };
     window.addEventListener("resize", onResize);
@@ -2227,8 +2256,10 @@ export function DesktopApp() {
     <main
       ref={canvasRef}
       data-window="desktop"
-      className="relative w-screen h-screen overflow-hidden bg-transparent select-none"
+      className="relative w-screen h-screen overflow-hidden bg-transparent"
     >
+      <DesktopOverlayBackdrop />
+
       {themeAppearance.ambient.scrim && (
         <div
           data-testid="ambient-scrim"

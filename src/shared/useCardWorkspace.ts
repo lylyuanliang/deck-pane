@@ -24,6 +24,12 @@ import { desktopRectsOverlap } from "./layoutEngine";
 import { findEmptyDesktopSlot, type SafeInsets, type SlotBounds } from "./layoutEngine";
 import { switchViewportLayout } from "./responsiveLayout";
 import {
+  formatLegacyViewportKey,
+  formatViewportProfileKey,
+  resolveElasticViewportLayout,
+  type ViewportMetrics,
+} from "./elasticCardLayout";
+import {
   arrangeThemeRecommendedLayout,
   findCrossPageSlot,
   MAX_DESKTOP_PAGES,
@@ -345,6 +351,8 @@ export function useCardWorkspace({
   );
 
   const cardsRef = useRef<CardInstance[]>(cards);
+  const settingsRef = useRef<DockSettings>(settings);
+  settingsRef.current = settings;
   const viewportChangeSeq = useRef(0);
   cardsRef.current = cards;
   const layoutHistoryRef = useRef<LayoutHistoryEntry[]>(layoutHistory);
@@ -669,7 +677,7 @@ export function useCardWorkspace({
     [enableLayoutHistory],
   );
 
-  const handleViewportChange = useCallback((source: { width: number; height: number }, target: { width: number; height: number }, reflowPage?: number) => {
+  const handleViewportChange = useCallback((source: ViewportMetrics, target: ViewportMetrics, reflowPage?: number) => {
     if (cardsRef.current.length === 0) return false;
     let previous = cardsRef.current;
     let sourcePane: number | undefined;
@@ -679,7 +687,12 @@ export function useCardWorkspace({
         if (stored > 0 && stored < source.width) sourcePane = stored;
       }
     } catch { /* 使用整理卡几何信息 */ }
-    let next = switchViewportLayout(previous, source, target, sourcePane, reflowPage);
+    const isElastic = settingsRef.current.desktopLayoutMode === "elastic";
+    const computeNext = (base: CardInstance[]) =>
+      isElastic
+        ? resolveElasticViewportLayout(base, source, target, sourcePane, reflowPage)
+        : switchViewportLayout(base, source, target, sourcePane, reflowPage);
+    let next = computeNext(previous);
     if (!next) {
       setViewportError("当前屏幕空间不足，无法安全调整布局；原有卡片和布局已保留。");
       return false;
@@ -699,14 +712,19 @@ export function useCardWorkspace({
             if (attempt >= 2 || !String(error).includes("卡片列表已变化")) throw error;
             previous = await loadCards();
             if (sequence !== viewportChangeSeq.current) return;
-            next = switchViewportLayout(previous, source, target, sourcePane, reflowPage);
+            next = computeNext(previous);
             if (!next) throw new Error("当前屏幕空间不足");
             cardsRef.current = next;
             setCards(next);
           }
         }
         if (sequence === viewportChangeSeq.current) {
-          try { window.localStorage.setItem("td_active_viewport_v1", `${Math.round(target.width)}x${Math.round(target.height)}`); } catch { /* 存储不可用时保留现有布局数据 */ }
+          try {
+            const activeKey = isElastic
+              ? formatViewportProfileKey(target)
+              : formatLegacyViewportKey(target);
+            window.localStorage.setItem("td_active_viewport_v1", activeKey);
+          } catch { /* 存储不可用时保留现有布局数据 */ }
           if (reflowPage !== undefined) commitHistorySnapshot(previous, next!, "compact_bento");
         }
       } catch {
