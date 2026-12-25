@@ -135,7 +135,7 @@ pub fn ensure_drawer_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window("drawer") {
         return Ok(existing);
     }
-    WebviewWindowBuilder::new(app, "drawer", WebviewUrl::App("drawer.html".into()))
+    let drawer = WebviewWindowBuilder::new(app, "drawer", WebviewUrl::App("drawer.html".into()))
         .title("Deck Pane Drawer")
         .transparent(true)
         .decorations(false)
@@ -146,7 +146,12 @@ pub fn ensure_drawer_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .always_on_top(true)
         .visible(false)
         .build()
-        .map_err(|e| format!("创建抽屉窗口失败: {e}"))
+        .map_err(|e| format!("创建抽屉窗口失败: {e}"))?;
+    #[cfg(windows)]
+    if let Ok(hwnd) = drawer.hwnd() {
+        let _ = crate::win32::window_visibility::hide_from_taskbar_and_switchers(hwnd.0 as isize);
+    }
+    Ok(drawer)
 }
 
 /// 按需懒创建设置与插件中心窗口（关闭后自动销毁释放 WebView2 进程）
@@ -154,17 +159,25 @@ pub fn ensure_settings_window(app: &AppHandle) -> Result<WebviewWindow, String> 
     ensure_settings_window_with_tab(app, None)
 }
 
-/// 白名单校验设置窗体目标页签，防止注入非法 URL 片段
+/// 白名单校验设置窗体目标页签（同时兼容新版 8 项与旧版跳转别名），防止注入非法 URL 片段
 pub(super) fn sanitize_settings_tab(tab: Option<&str>) -> Option<&'static str> {
     match tab {
         Some("general") => Some("general"),
+        Some("appearance") => Some("appearance"),
         Some("edge") => Some("edge"),
         Some("hotkeys") => Some("hotkeys"),
         Some("themes") => Some("themes"),
+        Some("layout") => Some("layout"),
         Some("plugins") => Some("plugins"),
-        Some("data") => Some("data"),
-        Some("privacy") => Some("privacy"),
+        Some("ai") => Some("ai"),
         Some("reminders") => Some("reminders"),
+        Some("privacy") => Some("privacy"),
+        Some("sync") => Some("sync"),
+        Some("storage") => Some("storage"),
+        Some("data") => Some("data"),
+        Some("system") => Some("system"),
+        Some("bus") => Some("bus"),
+        Some("about") => Some("about"),
         _ => None,
     }
 }
@@ -188,7 +201,7 @@ pub(super) fn ensure_settings_window_with_tab(
         None => "settings.html".to_string(),
     };
     WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
-        .title("Deck Pane 设置与插件中心")
+        .title("Deck Pane 设置")
         .inner_size(980.0, 680.0)
         .decorations(false)
         .shadow(true)
@@ -227,6 +240,11 @@ pub(super) fn show_drawer_at(app: &AppHandle, centered: bool) -> Result<(), Stri
     position_drawer_window(app, edge)?;
     set_drawer_suspended(&drawer, false);
     drawer.show().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if let Ok(hwnd) = drawer.hwnd() {
+        // show() 后再次确认扩展样式与 DeleteTab，避免外壳重新登记抽屉到 Alt+Tab / 任务视图
+        let _ = crate::win32::window_visibility::hide_from_taskbar_and_switchers(hwnd.0 as isize);
+    }
     let _ = drawer.set_focus();
     let _ = app.emit("drawer:shown", centered);
     Ok(())

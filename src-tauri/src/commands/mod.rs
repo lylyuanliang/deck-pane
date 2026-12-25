@@ -236,6 +236,24 @@ pub fn sanitize_font_family(raw: &str) -> String {
         .to_string()
 }
 
+/// 双态展现形式：侧边滑出抽屉（默认） / 桌面态临时置顶覆盖所有应用
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DualModeStyle {
+    #[default]
+    Drawer,
+    Overlay,
+}
+
+/// 桌面布局模式：经典栅格（默认）/ 弹性卡片自适应
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DesktopLayoutMode {
+    #[default]
+    Grid,
+    Elastic,
+}
+
 /// 边缘抽屉的呼出方式：热区边缘 / 全局快捷键 / 两者都启用
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -250,6 +268,15 @@ pub enum DrawerTrigger {
 #[serde(default, rename_all = "camelCase")]
 pub struct DockSettingsData {
     pub drawer_trigger: DrawerTrigger,
+    /// 双态展现形式：drawer（侧边态，默认） / overlay（桌面态临时置顶覆盖）
+    #[serde(default)]
+    pub dual_mode_style: DualModeStyle,
+    /// 是否在所有 Windows 虚拟桌面上显示桌面画布（默认开启）
+    #[serde(default = "default_true")]
+    pub show_on_all_virtual_desktops: bool,
+    /// 桌面布局模式：grid（经典栅格，默认） / elastic（弹性卡片自适应）
+    #[serde(default)]
+    pub desktop_layout_mode: DesktopLayoutMode,
     pub theme_id: String,
     pub dock_edge: DockEdge,
     pub hover_debounce_ms: u64,
@@ -315,6 +342,9 @@ impl Default for DockSettingsData {
         Self {
             theme_id: "adaptive-clear".to_string(),
             drawer_trigger: DrawerTrigger::Both,
+            dual_mode_style: DualModeStyle::Drawer,
+            show_on_all_virtual_desktops: true,
+            desktop_layout_mode: DesktopLayoutMode::Grid,
             dock_edge: DockEdge::Right,
             hover_debounce_ms: 120,
             hide_delay_ms: 300,

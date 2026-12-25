@@ -151,6 +151,18 @@ pub async fn hide_drawer(app: AppHandle) -> Result<(), String> {
         .map_err(|e| format!("隐藏抽屉窗口任务异常: {e}"))?
 }
 
+/// 设置桌面态顶层覆盖模式（true=置顶覆盖所有应用，false=沉回桌面层）
+#[tauri::command]
+pub fn set_desktop_overlay(app: AppHandle, enabled: bool) -> Result<(), String> {
+    crate::set_desktop_overlay_mode(&app, enabled)
+}
+
+/// 切换桌面态顶层覆盖模式并返回最新状态
+#[tauri::command]
+pub fn toggle_desktop_overlay(app: AppHandle) -> Result<bool, String> {
+    crate::toggle_desktop_overlay_mode(&app)
+}
+
 /// 查询主显示器四个方向上是否存在相邻显示器（用于设置页跨屏冲突提示）
 #[tauri::command]
 pub fn get_adjacent_edges(app: AppHandle) -> Vec<DockEdge> {

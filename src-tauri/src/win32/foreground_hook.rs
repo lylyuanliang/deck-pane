@@ -194,6 +194,10 @@ unsafe extern "system" fn win_event_proc(
     if event != EVENT_SYSTEM_FOREGROUND {
         return;
     }
+    // 切换应用/点击任务栏瞬间系统可能发出瞬态 NULL 前台事件，跳过以免误把 desktop_active 置为 true 锁死边缘热区
+    if hwnd.0.is_null() {
+        return;
+    }
 
     // 先克隆 Arc 并立即释放 RefCell 借用，防止重入回调导致借用冲突
     let item = FOREGROUND_CALLBACK.with(|slot| {

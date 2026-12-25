@@ -501,6 +501,22 @@ pub fn save_settings(
         || (prev_settings.drawer_trigger == DrawerTrigger::Edge)
             != (settings.drawer_trigger == DrawerTrigger::Edge);
     crate::apply_runtime_settings_reload(&app, &settings, edge_changed, hotkeys_changed)?;
+    if prev_settings.show_on_all_virtual_desktops != settings.show_on_all_virtual_desktops {
+        crate::apply_virtual_desktop_pinning(&app, settings.show_on_all_virtual_desktops);
+    }
+    if prev_settings.dual_mode_style != settings.dual_mode_style {
+        match settings.dual_mode_style {
+            DualModeStyle::Drawer => {
+                let _ = crate::set_desktop_overlay_mode(&app, false);
+            }
+            DualModeStyle::Overlay => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = hide_drawer_window(&handle);
+                });
+            }
+        }
+    }
 
     // 胶囊常驻开关即时生效：开→挂出来，关→收起。
     // 注意：save_settings 是同步命令，跑在 UI 线程上；在这里直接建窗口会把事件循环卡死

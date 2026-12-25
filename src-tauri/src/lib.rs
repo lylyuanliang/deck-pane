@@ -2,6 +2,7 @@
 pub mod ai;
 pub mod bus;
 pub mod commands;
+pub mod dual_mode;
 pub mod ingress;
 pub mod mail;
 mod organizer_wallpaper;
@@ -15,6 +16,7 @@ pub mod win32;
 use crate::commands::AppState;
 use crate::commands::DockSettingsData;
 use crate::commands::DrawerTrigger;
+use crate::commands::DualModeStyle;
 use crate::commands::VaultSession;
 use crate::plugins::loader::scan_plugin_dirs_with_sources;
 use crate::plugins::loader::LoadedPlugin;
@@ -49,6 +51,7 @@ use crate::win32::shell_ops;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -82,7 +85,9 @@ pub struct RuntimeHandles {
     pub hotkey_listener: Option<HotkeyListenerHandle>,
     pub hotkey_failures: Vec<String>,
     pub edge_handle: Option<EdgeHandleWindow>,
+    desktop_hwnd_raw: isize,
     desktop_active: Arc<AtomicBool>,
+    overlay_kind: Arc<AtomicU8>,
     pub autostart_menu_item: Option<CheckMenuItem<tauri::Wry>>,
 }
 
@@ -378,45 +383,74 @@ fn hotkey_failures(state: tauri::State<'_, Mutex<RuntimeHandles>>) -> Result<Vec
         .map_err(|_| "运行时句柄锁已损坏".to_string())
 }
 
+pub use dual_mode::{
+    apply_virtual_desktop_pinning, current_dual_mode_style, set_desktop_overlay_mode,
+    toggle_desktop_overlay_mode, trigger_dual_mode_toggle,
+};
+
 /// 关闭悬停时销毁原生热区，避免透明窗口继续占用屏幕边缘。
 fn sync_edge_handle(app: &AppHandle, handles: &mut RuntimeHandles, settings: &DockSettingsData) {
     if settings.drawer_trigger == DrawerTrigger::Hotkey {
+        if let Some(layer) = handles.desktop_layer.as_ref() {
+            layer.set_edge_hwnd(0);
+        }
         handles.edge_handle.take();
         return;
     }
     if let Some(edge) = handles.edge_handle.as_ref() {
         edge.update_runtime_options(settings.hover_debounce_ms, settings.fullscreen_quiet);
+        if let Some(layer) = handles.desktop_layer.as_ref() {
+            layer.set_edge_hwnd(edge.raw_hwnd());
+        }
         return;
     }
     let edge_app = app.clone();
     let active = Arc::clone(&handles.desktop_active);
+    let own_desktop_hwnd = handles.desktop_hwnd_raw;
     let edge = EdgeHandleWindow::spawn(
         resolve_primary_screen_rect(app),
         settings.dock_edge,
         Arc::clone(&active),
+        own_desktop_hwnd,
         settings.hover_debounce_ms,
         settings.fullscreen_quiet,
         move || {
-            if active.load(Ordering::Acquire) {
+            // 触发瞬间再次直查真实前台窗口，彻底避免缓存 desktop_active 过期拦截
+            let live_desktop =
+                win32::foreground_hook::query_foreground_is_desktop_with(own_desktop_hwnd);
+            active.store(live_desktop, Ordering::Release);
+            if live_desktop {
                 return;
             }
             // 创建 WebView 需等待主线程，不能阻塞原生热区消息循环。
             let app = edge_app.clone();
-            std::thread::spawn(move || {
-                if app
-                    .get_webview_window("drawer")
-                    .is_some_and(|w| w.is_visible().unwrap_or(false))
-                {
-                    return;
+            std::thread::spawn(move || match current_dual_mode_style(&app) {
+                DualModeStyle::Drawer => {
+                    if app
+                        .get_webview_window("drawer")
+                        .is_some_and(|w| w.is_visible().unwrap_or(false))
+                    {
+                        return;
+                    }
+                    if commands::show_drawer_window(&app).is_ok() {
+                        let _ = app.emit("dual-mode:edge-triggered", ());
+                    }
                 }
-                if commands::show_drawer_window(&app).is_ok() {
-                    let _ = app.emit("dual-mode:edge-triggered", ());
+                DualModeStyle::Overlay => {
+                    if let Err(err) = set_desktop_overlay_mode(&app, true) {
+                        eprintln!("边缘热区唤起桌面覆盖态失败：{err}");
+                    }
                 }
             });
         },
     );
     match edge {
-        Ok(handle) => handles.edge_handle = Some(handle),
+        Ok(handle) => {
+            if let Some(layer) = handles.desktop_layer.as_ref() {
+                layer.set_edge_hwnd(handle.raw_hwnd());
+            }
+            handles.edge_handle = Some(handle);
+        }
         Err(err) => eprintln!("创建边缘热区失败：{err}"),
     }
 }
@@ -435,9 +469,7 @@ fn spawn_app_hotkey_listener(
             HotkeyAction::ToggleDrawer => {
                 let app = hk_app.clone();
                 std::thread::spawn(move || {
-                    if let Err(err) = commands::toggle_centered_drawer(&app) {
-                        eprintln!("居中呼出抽屉失败：{err}");
-                    }
+                    trigger_dual_mode_toggle(&app, true);
                 });
             }
             HotkeyAction::NewCard => {
@@ -531,31 +563,22 @@ fn setup_tray_icon(
     app: &AppHandle,
     initial_autostart: bool,
 ) -> tauri::Result<CheckMenuItem<tauri::Wry>> {
-    let open_settings_item = MenuItem::with_id(
-        app,
-        "open_settings",
-        "打开设置与插件中心",
-        true,
-        None::<&str>,
-    )?;
+    let open_settings_item =
+        MenuItem::with_id(app, "open_settings", "打开设置", true, None::<&str>)?;
     let toggle_dual_item =
-        MenuItem::with_id(app, "toggle_dual_mode", "切换双态视图", true, None::<&str>)?;
+        MenuItem::with_id(app, "toggle_dual_mode", "切换显示", true, None::<&str>)?;
+    let separator_main = PredefinedMenuItem::separator(app)?;
     let restore_icons_item = MenuItem::with_id(
         app,
         "restore_desktop_icons",
-        "一键还原系统桌面图标",
+        "恢复桌面图标",
         true,
         None::<&str>,
     )?;
     let reload_plugins_item =
-        MenuItem::with_id(app, "reload_plugins", "重载本地插件", true, None::<&str>)?;
-    let backup_item = MenuItem::with_id(
-        app,
-        "backup_export_import",
-        "导出或导入备份",
-        true,
-        None::<&str>,
-    )?;
+        MenuItem::with_id(app, "reload_plugins", "重载插件", true, None::<&str>)?;
+    let backup_item =
+        MenuItem::with_id(app, "backup_export_import", "数据备份", true, None::<&str>)?;
     let autostart_item = CheckMenuItem::with_id(
         app,
         "toggle_autostart",
@@ -570,8 +593,9 @@ fn setup_tray_icon(
     let menu = Menu::with_items(
         app,
         &[
-            &open_settings_item,
             &toggle_dual_item,
+            &open_settings_item,
+            &separator_main,
             &restore_icons_item,
             &reload_plugins_item,
             &backup_item,
@@ -597,7 +621,7 @@ fn setup_tray_icon(
             "toggle_dual_mode" => {
                 let handle = app.clone();
                 std::thread::spawn(move || {
-                    let _ = commands::toggle_drawer_window(&handle);
+                    trigger_dual_mode_toggle(&handle, false);
                 });
             }
             "restore_desktop_icons" => {
@@ -642,7 +666,7 @@ fn setup_tray_icon(
             {
                 let handle = tray.app_handle().clone();
                 std::thread::spawn(move || {
-                    let _ = commands::toggle_drawer_window(&handle);
+                    trigger_dual_mode_toggle(&handle, false);
                 });
             }
         });
@@ -872,6 +896,7 @@ pub fn run() {
                 ..Default::default()
             };
             let desktop_active = Arc::clone(&handles.desktop_active);
+            let mut overlay_kind = Arc::clone(&handles.overlay_kind);
             let fg_hit_tracker = hit_tracker.clone();
             #[allow(unused_mut)]
             let mut desktop_hwnd_raw: isize = 0;
@@ -881,15 +906,20 @@ pub fn run() {
                 #[cfg(windows)]
                 if let Ok(hwnd) = desktop_win.hwnd() {
                     desktop_hwnd_raw = hwnd.0 as isize;
+                    handles.desktop_hwnd_raw = desktop_hwnd_raw;
                     if let Ok(layer) = configure_desktop_window(desktop_hwnd_raw) {
+                        overlay_kind = layer.overlay_kind_flag();
+                        handles.overlay_kind = Arc::clone(&overlay_kind);
                         apply_click_through(desktop_hwnd_raw, true);
                         handles.desktop_layer = Some(layer);
                         let wheel_app = app.handle().clone();
                         let click_app = app.handle().clone();
+                        let peek_app = app.handle().clone();
                         if let Ok(hit_hook) = start_hit_test_hook(
                             desktop_hwnd_raw,
                             hit_tracker,
                             Arc::clone(&desktop_active),
+                            Arc::clone(&overlay_kind),
                             move |delta, screen_x, screen_y| {
                                 let _ = wheel_app.emit_to(
                                     "desktop",
@@ -912,11 +942,31 @@ pub fn run() {
                                     }),
                                 );
                             },
+                            move |enter| {
+                                dual_mode::handle_card_peek_signal(&peek_app, enter);
+                            },
                         ) {
                             handles.hit_test_hook = Some(hit_hook);
                         }
                         let _ = desktop_win.show();
+                        // 显示后再次强制 TOOLWINDOW + 去 APPWINDOW + ITaskbarList::DeleteTab，抑制任务栏/切换器残留
+                        let _ = crate::win32::window_visibility::hide_from_taskbar_and_switchers(
+                            desktop_hwnd_raw,
+                        );
                         request_ensure_desktop_layer(desktop_hwnd_raw);
+                        // 按设置异步固定到全部 Windows 虚拟桌面（单窗口由 DWM 跨桌面绘制，无 ×N 消耗）
+                        if settings.show_on_all_virtual_desktops {
+                            let pin_hwnd = desktop_hwnd_raw;
+                            std::thread::spawn(move || {
+                                if let Err(err) =
+                                    crate::win32::virtual_desktop::set_window_pinned_all_desktops(
+                                        pin_hwnd, true,
+                                    )
+                                {
+                                    eprintln!("[virtual-desktop] 启动固定全桌面失败: {err}");
+                                }
+                            });
+                        }
                     }
                 }
             }
@@ -928,17 +978,46 @@ pub fn run() {
 
             let fg_app = app.handle().clone();
             let fg_desktop_active = Arc::clone(&desktop_active);
+            let fg_overlay_kind = Arc::clone(&overlay_kind);
             if let Ok(watcher) = start_foreground_watcher(desktop_hwnd_raw, move |is_desktop| {
                 fg_desktop_active.store(is_desktop, Ordering::Release);
+                // 覆盖态下切到其他应用（排除原生右键菜单 #32768）时自动收起回到桌面层
+                if win32::desktop_overlay::DesktopOverlayKind::from_u8(
+                    fg_overlay_kind.load(Ordering::Acquire),
+                )
+                .is_active()
+                {
+                    #[cfg(windows)]
+                    let is_popup_menu = crate::win32::foreground_hook::is_popup_menu_foreground();
+                    #[cfg(not(windows))]
+                    let is_popup_menu = false;
+                    if !is_desktop && !is_popup_menu {
+                        // 用户已主动切换到其他应用窗口，退出覆盖态时绝不能把焦点抢回旧窗口
+                        let _ = dual_mode::set_desktop_overlay_kind(
+                            &fg_app,
+                            win32::desktop_overlay::DesktopOverlayKind::None,
+                            false,
+                        );
+                    }
+                    let _ = fg_app.emit("dual-mode:foreground-changed", is_desktop);
+                    return;
+                }
                 // 统一唤醒单一穿透同步线程按实时光标与遮挡状况校准 WS_EX_TRANSPARENT，避免跨线程状态脱节
                 fg_hit_tracker.notify_sync();
                 if desktop_hwnd_raw != 0 {
                     request_ensure_desktop_layer(desktop_hwnd_raw);
                     if is_desktop {
                         // Win+D 切换桌面时系统可能异步抬升 WorkerW，80ms 后二次校准层级
+                        let overlay_guard = Arc::clone(&fg_overlay_kind);
                         std::thread::spawn(move || {
                             std::thread::sleep(std::time::Duration::from_millis(80));
-                            request_ensure_desktop_layer(desktop_hwnd_raw);
+                            if !win32::desktop_overlay::DesktopOverlayKind::from_u8(
+                                overlay_guard.load(Ordering::Acquire),
+                            )
+                            .is_active()
+                            {
+                                request_ensure_desktop_layer(desktop_hwnd_raw);
+                            }
                         });
                     }
                 }
@@ -1161,6 +1240,8 @@ pub fn run() {
             commands::toggle_drawer,
             commands::drawer_centered,
             commands::hide_drawer,
+            commands::set_desktop_overlay,
+            commands::toggle_desktop_overlay,
             commands::get_adjacent_edges,
             commands::open_settings_window,
             commands::read_wallpaper_info,

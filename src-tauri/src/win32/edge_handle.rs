@@ -224,6 +224,7 @@ mod native_edge {
     use super::{
         is_fullscreen_busy, normalize_hover_debounce_ms, should_trigger_edge_handle, ScreenRect,
     };
+    use crate::win32::foreground_hook::query_foreground_is_desktop_with;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
     use std::sync::{Arc, OnceLock};
     use windows::core::PCWSTR;
@@ -247,6 +248,7 @@ mod native_edge {
     const DEBOUNCE_TIMER_ID: usize = 1;
     const WM_MOUSELEAVE: u32 = 0x02A3;
     const WM_APP_CLOSE_EDGE: u32 = WM_APP + 1;
+    pub const WM_APP_RAISE_EDGE: u32 = WM_APP + 2;
 
     static EDGE_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 
@@ -255,6 +257,7 @@ mod native_edge {
     struct EdgeWindowState {
         tracking_hover: bool,
         desktop_active: Arc<AtomicBool>,
+        own_desktop_hwnd: isize,
         hover_debounce_ms: Arc<AtomicU64>,
         fullscreen_quiet: Arc<AtomicBool>,
         on_trigger: TriggerCallback,
@@ -301,7 +304,10 @@ mod native_edge {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut EdgeWindowState;
                 if !ptr.is_null() {
                     let state = &mut *ptr;
-                    if state.desktop_active.load(Ordering::Acquire) {
+                    // 实时查询真实前台窗口并回写缓存，彻底免疫瞬态 NULL 事件或丢失的 WinEvent 通知
+                    let live_desktop = query_foreground_is_desktop_with(state.own_desktop_hwnd);
+                    state.desktop_active.store(live_desktop, Ordering::Release);
+                    if live_desktop {
                         state.tracking_hover = false;
                         return LRESULT(0);
                     }
@@ -336,14 +342,19 @@ mod native_edge {
                     let _ = KillTimer(hwnd, DEBOUNCE_TIMER_ID);
                     // 先克隆共享原子状态与回调并立即释放指针借用，再判断是否满足触发条件
                     let trigger_ctx = {
-                        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const EdgeWindowState;
+                        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut EdgeWindowState;
                         if ptr.is_null() {
                             None
                         } else {
-                            let state = &*ptr;
+                            let state = &mut *ptr;
                             if state.tracking_hover {
+                                // 触发一次后立即复位追踪标记，防止窗口层叠切换丢失 WM_MOUSELEAVE 导致后续悬停失效
+                                state.tracking_hover = false;
+                                let live_desktop =
+                                    query_foreground_is_desktop_with(state.own_desktop_hwnd);
+                                state.desktop_active.store(live_desktop, Ordering::Release);
                                 Some((
-                                    Arc::clone(&state.desktop_active),
+                                    live_desktop,
                                     Arc::clone(&state.fullscreen_quiet),
                                     Arc::clone(&state.on_trigger),
                                 ))
@@ -352,9 +363,9 @@ mod native_edge {
                             }
                         }
                     };
-                    if let Some((desktop_active, fullscreen_quiet, callback)) = trigger_ctx {
+                    if let Some((live_desktop, fullscreen_quiet, callback)) = trigger_ctx {
                         if should_trigger_edge_handle(
-                            desktop_active.load(Ordering::Acquire),
+                            live_desktop,
                             fullscreen_quiet.load(Ordering::Acquire),
                             is_fullscreen_busy(),
                         ) {
@@ -362,6 +373,20 @@ mod native_edge {
                         }
                     }
                 }
+                LRESULT(0)
+            }
+            WM_APP_RAISE_EDGE => {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                        | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                        | SWP_NOACTIVATE,
+                );
                 LRESULT(0)
             }
             WM_APP_CLOSE_EDGE => {
@@ -387,6 +412,7 @@ mod native_edge {
     pub fn spawn_edge_window<F: Fn() + Send + Sync + 'static>(
         rect: ScreenRect,
         desktop_active: Arc<AtomicBool>,
+        own_desktop_hwnd: isize,
         hover_debounce_ms: Arc<AtomicU64>,
         fullscreen_quiet: Arc<AtomicBool>,
         on_trigger: F,
@@ -427,6 +453,7 @@ mod native_edge {
                 let state = Box::new(EdgeWindowState {
                     tracking_hover: false,
                     desktop_active,
+                    own_desktop_hwnd,
                     hover_debounce_ms,
                     fullscreen_quiet,
                     on_trigger: Arc::new(on_trigger),
@@ -481,6 +508,17 @@ mod native_edge {
         }
     }
 
+    pub fn raise_window_topmost(hwnd_raw: isize) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        let hwnd = HWND(hwnd_raw as _);
+        // SAFETY: 通过 PostMessage 投递到边缘触发条自身 UI 线程执行 SetWindowPos(HWND_TOPMOST)，消除跨线程重入与竞态
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_APP_RAISE_EDGE, WPARAM(0), LPARAM(0));
+        }
+    }
+
     pub fn close_window(hwnd_raw: isize) {
         if hwnd_raw == 0 {
             return;
@@ -499,6 +537,7 @@ impl EdgeHandleWindow {
         monitor: ScreenRect,
         edge: DockEdge,
         desktop_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        own_desktop_hwnd: isize,
         hover_debounce_ms: u64,
         fullscreen_quiet: bool,
         on_trigger: F,
@@ -511,6 +550,7 @@ impl EdgeHandleWindow {
         let (hwnd_raw, thread_handle) = native_edge::spawn_edge_window(
             rect,
             std::sync::Arc::clone(&desktop_active),
+            own_desktop_hwnd,
             std::sync::Arc::clone(&debounce_atomic),
             std::sync::Arc::clone(&quiet_atomic),
             on_trigger,
@@ -530,6 +570,7 @@ impl EdgeHandleWindow {
         monitor: ScreenRect,
         edge: DockEdge,
         desktop_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        _own_desktop_hwnd: isize,
         hover_debounce_ms: u64,
         fullscreen_quiet: bool,
         on_trigger: F,
@@ -553,6 +594,35 @@ impl EdgeHandleWindow {
             .store(hover_debounce_ms, std::sync::atomic::Ordering::Release);
         self.fullscreen_quiet
             .store(fullscreen_quiet, std::sync::atomic::Ordering::Release);
+    }
+
+    /// 返回原生边缘触发窗口句柄（供桌面层退出覆盖态后按序重申置顶）
+    pub fn raw_hwnd(&self) -> isize {
+        #[cfg(windows)]
+        {
+            self.hwnd_raw.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    }
+
+    /// 通过句柄异步向边缘触发条线程投递置顶消息（供桌面层退出覆盖态后按序调用）
+    pub fn raise_raw_topmost(hwnd_raw: isize) {
+        #[cfg(windows)]
+        native_edge::raise_window_topmost(hwnd_raw);
+        #[cfg(not(windows))]
+        let _ = hwnd_raw;
+    }
+
+    /// 重新将原生边缘触发条置于最顶层（不夺焦），防止桌面覆盖态切换后被压在下方
+    pub fn raise_topmost(&self) {
+        #[cfg(windows)]
+        {
+            let raw = self.hwnd_raw.load(std::sync::atomic::Ordering::SeqCst);
+            native_edge::raise_window_topmost(raw);
+        }
     }
 
     /// 更新边缘触发条所在的显示器及停靠边位置

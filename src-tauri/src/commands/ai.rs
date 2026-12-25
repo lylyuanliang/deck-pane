@@ -732,6 +732,10 @@ fn ensure_command_bar_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     .visible(false)
     .build()
     .map_err(|e| format!("创建 Command Bar 窗口失败: {e}"))?;
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        let _ = crate::win32::window_visibility::hide_from_taskbar_and_switchers(hwnd.0 as isize);
+    }
     // 失焦自动收起统一由前端 CommandBarApp.handleBlur 控制，避免在待确认条挂起时误隐藏窗口
     Ok(window)
 }

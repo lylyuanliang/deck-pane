@@ -1,10 +1,14 @@
 // Win32 桌面层窗口置底、穿透与命中区域跟踪模块
+use crate::win32::desktop_overlay::DesktopOverlayKind;
 use serde::Deserialize;
 use serde::Serialize;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI32;
 #[cfg(windows)]
+use std::sync::atomic::AtomicIsize;
+#[cfg(windows)]
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::RwLock;
@@ -16,6 +20,10 @@ const DESKTOP_SUBCLASS_ID: usize = 0x5444_4453;
 /// 自定义消息：异步将桌面画布恢复至壁纸图标层之上、普通应用之下
 #[cfg(windows)]
 const WM_APP_ENSURE_DESKTOP: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 21;
+
+/// 自定义消息：在 UI 线程安全切换桌面画布顶层覆盖态（wparam=1 置顶覆盖，wparam=0 回到桌面层）
+#[cfg(windows)]
+const WM_APP_SET_OVERLAY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 22;
 
 /// 判别 WM_SYSCOMMAND 是否属于最小化请求（在禁止隐藏时应拦截）
 pub fn should_block_desktop_syscommand(allow_hide: bool, wparam: usize) -> bool {
@@ -283,17 +291,22 @@ impl HitRegionTracker {
     }
 }
 
-/// 桌面层子类状态（控制是否允许主动隐藏，并保证清理阶段只释放一次引用）
+/// 桌面层子类状态（控制是否允许主动隐藏、是否处于顶层覆盖态，并保证清理阶段只释放一次引用）
 #[derive(Default)]
 struct DesktopSubclassState {
     allow_hide: AtomicBool,
+    overlay_kind: Arc<AtomicU8>,
+    #[cfg(windows)]
+    prev_fg_hwnd: AtomicIsize,
+    #[cfg(windows)]
+    edge_hwnd: AtomicIsize,
     #[cfg(windows)]
     detached: AtomicBool,
     #[cfg(windows)]
     display_tx: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
 }
 
-/// 桌面置底层窗口防护句柄（用于允许主动隐藏或手动解除子类化）
+/// 桌面置底层窗口防护句柄（用于允许主动隐藏、顶层覆盖切换或手动解除子类化）
 pub struct DesktopLayerHandle {
     #[cfg(windows)]
     hwnd_raw: isize,
@@ -301,6 +314,52 @@ pub struct DesktopLayerHandle {
 }
 
 impl DesktopLayerHandle {
+    /// 获取共享的顶层覆盖模式原子标志（供穿透监听线程只读协同）
+    pub fn overlay_kind_flag(&self) -> Arc<AtomicU8> {
+        Arc::clone(&self.state.overlay_kind)
+    }
+
+    /// 读取当前桌面画布覆盖模式
+    pub fn overlay_kind(&self) -> DesktopOverlayKind {
+        DesktopOverlayKind::from_u8(self.state.overlay_kind.load(Ordering::Acquire))
+    }
+
+    /// 读取当前是否处于任意桌面态顶层覆盖模式
+    pub fn is_overlay_topmost(&self) -> bool {
+        self.overlay_kind().is_active()
+    }
+
+    /// 切换桌面窗口顶层覆盖模式（通过 PostMessage 投递到 UI 线程执行 Z 序切换，避免跨线程死锁）
+    pub fn set_overlay_kind(&self, kind: DesktopOverlayKind, restore_focus: bool) {
+        self.state
+            .overlay_kind
+            .store(kind.as_u8(), Ordering::Release);
+        #[cfg(windows)]
+        request_desktop_overlay(self.hwnd_raw, kind, restore_focus);
+        #[cfg(not(windows))]
+        let _ = restore_focus;
+    }
+
+    /// 绑定原生边缘触发条句柄，供退出覆盖态完成 HWND_NOTOPMOST 后严格按序重申置顶
+    pub fn set_edge_hwnd(&self, edge_hwnd: isize) {
+        #[cfg(windows)]
+        self.state.edge_hwnd.store(edge_hwnd, Ordering::Release);
+        #[cfg(not(windows))]
+        let _ = edge_hwnd;
+    }
+
+    /// 兼容入口：切换手动覆盖态或回到桌面层
+    pub fn set_overlay_topmost(&self, enabled: bool) {
+        self.set_overlay_kind(
+            if enabled {
+                DesktopOverlayKind::Manual
+            } else {
+                DesktopOverlayKind::None
+            },
+            !enabled,
+        );
+    }
+
     /// 注册显示变化通知通道；窗口过程仅做非阻塞投递。
     #[cfg(windows)]
     pub fn set_display_change_sender(&self, tx: std::sync::mpsc::SyncSender<()>) {
@@ -537,6 +596,112 @@ fn ensure_desktop_above_shell(hwnd: windows::Win32::Foundation::HWND) {
     }
 }
 
+/// 在 UI 线程应用桌面画布顶层覆盖态（手动幕布 / 点击卡片轻量预览）或恢复至桌面壁纸图标层之上
+#[cfg(windows)]
+fn apply_overlay_z_order(
+    hwnd: windows::Win32::Foundation::HWND,
+    kind: DesktopOverlayKind,
+    restore_focus: bool,
+    prev_fg_slot: Option<&AtomicIsize>,
+    edge_hwnd_slot: Option<&AtomicIsize>,
+) {
+    use crate::win32::foreground_hook::is_hwnd_desktop;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowLongPtrW, IsWindow, IsWindowVisible, SetForegroundWindow,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_NOTOPMOST,
+        HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOW,
+        WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+
+    // SAFETY: 仅在窗口所属 UI 线程执行 Z 序与样式切换，hwnd 为有效桌面画布句柄
+    unsafe {
+        let mut style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        style |= WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0;
+        style &= !WS_EX_APPWINDOW.0;
+
+        if kind.is_active() {
+            // 进入覆盖态前记录上一个非桌面应用窗口，退出时（Esc / 点空白 / 热键）把焦点还给它，避免 desktop_active 卡死为 true
+            if let Some(slot) = prev_fg_slot {
+                let fg = GetForegroundWindow();
+                let fg_raw = fg.0 as isize;
+                if fg_raw != 0 && !is_hwnd_desktop(fg, hwnd.0 as isize) {
+                    slot.store(fg_raw, Ordering::Release);
+                }
+            }
+            // 临时解除与 Progman/WorkerW 的 owner 绑定，避免置顶时把桌面壳层一并抬起或被限制 Z 序
+            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+            // 手动覆盖态全程保持非穿透以拦截幕布点击；点击卡片置顶态由命中线程即时管理非工具区穿透
+            if matches!(kind, DesktopOverlayKind::Manual) {
+                style &= !WS_EX_TRANSPARENT.0;
+            }
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
+            );
+            let _ = SetForegroundWindow(hwnd);
+        } else {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            ensure_desktop_above_shell(hwnd);
+            if let Some(edge_slot) = edge_hwnd_slot {
+                let edge_raw = edge_slot.load(Ordering::Acquire);
+                if edge_raw != 0 {
+                    crate::win32::edge_handle::EdgeHandleWindow::raise_raw_topmost(edge_raw);
+                }
+            }
+            if let Some(slot) = prev_fg_slot {
+                let saved = slot.swap(0, Ordering::AcqRel);
+                if restore_focus && saved != 0 {
+                    let target = HWND(saved as _);
+                    if IsWindow(target).as_bool() && IsWindowVisible(target).as_bool() {
+                        let _ = SetForegroundWindow(target);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 请求将桌面画布切换至指定顶层覆盖模式或沉回桌面层的公开线程安全入口
+#[cfg(windows)]
+pub fn request_desktop_overlay(hwnd_raw: isize, kind: DesktopOverlayKind, restore_focus: bool) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+    if hwnd_raw == 0 {
+        return;
+    }
+    // SAFETY: 向有效桌面窗口句柄异步投递自定义消息，不在调用线程重入 Win32 窗口过程
+    unsafe {
+        let _ = PostMessageW(
+            HWND(hwnd_raw as _),
+            WM_APP_SET_OVERLAY,
+            WPARAM(kind.as_u8() as usize),
+            LPARAM(if restore_focus { 1 } else { 0 }),
+        );
+    }
+}
+
+/// 非 Windows 平台顶层覆盖切换占位实现
+#[cfg(not(windows))]
+pub fn request_desktop_overlay(_hwnd_raw: isize, _kind: DesktopOverlayKind, _restore_focus: bool) {}
+
 /// 请求将桌面画布恢复至壁纸图标层之上的公开入口（可安全从前台钩子等后台线程调用）
 #[cfg(windows)]
 pub fn request_ensure_desktop_layer(hwnd_raw: isize) {
@@ -568,6 +733,16 @@ unsafe fn read_allow_hide(dw_ref_data: usize) -> bool {
     }
     let state = &*(dw_ref_data as *const DesktopSubclassState);
     state.allow_hide.load(Ordering::Acquire)
+}
+
+/// 读取子类状态中的 overlay_topmost 标志
+#[cfg(windows)]
+unsafe fn read_overlay_topmost(dw_ref_data: usize) -> bool {
+    if dw_ref_data == 0 {
+        return false;
+    }
+    let state = &*(dw_ref_data as *const DesktopSubclassState);
+    DesktopOverlayKind::from_u8(state.overlay_kind.load(Ordering::Acquire)).is_active()
 }
 
 /// 桌面层窗口子类化消息处理：拦截 Win+D 导致的隐藏/最小化并维持紧贴壁纸图标之上的 Z 序
@@ -614,13 +789,28 @@ unsafe extern "system" fn desktop_subclass_proc(
             }
         }
     } else if msg == WM_WINDOWPOSCHANGED {
-        if !read_allow_hide(dw_ref_data) && !is_desktop_properly_layered(hwnd) {
+        if !read_allow_hide(dw_ref_data)
+            && !read_overlay_topmost(dw_ref_data)
+            && !is_desktop_properly_layered(hwnd)
+        {
             let _ = PostMessageW(hwnd, WM_APP_ENSURE_DESKTOP, WPARAM(0), LPARAM(0));
         }
     } else if msg == WM_APP_ENSURE_DESKTOP {
-        if !read_allow_hide(dw_ref_data) {
+        if !read_allow_hide(dw_ref_data) && !read_overlay_topmost(dw_ref_data) {
             ensure_desktop_above_shell(hwnd);
         }
+        return LRESULT(0);
+    } else if msg == WM_APP_SET_OVERLAY {
+        let kind = DesktopOverlayKind::from_u8(wparam.0 as u8);
+        let restore_focus = lparam.0 != 0;
+        let (prev_fg_slot, edge_hwnd_slot) = if dw_ref_data != 0 {
+            let state = &*(dw_ref_data as *const DesktopSubclassState);
+            state.overlay_kind.store(kind.as_u8(), Ordering::Release);
+            (Some(&state.prev_fg_hwnd), Some(&state.edge_hwnd))
+        } else {
+            (None, None)
+        };
+        apply_overlay_z_order(hwnd, kind, restore_focus, prev_fg_slot, edge_hwnd_slot);
         return LRESULT(0);
     } else if msg == WM_NCDESTROY && dw_ref_data != 0 {
         SetWindowLongPtrW(
@@ -1085,18 +1275,21 @@ fn read_live_cursor_pos(fallback: &HookCursorSlot) -> Option<(i32, i32)> {
     None
 }
 
-/// 启动低级鼠标钩子监听，并由单一工作线程串行维护 WS_EX_TRANSPARENT、裸露空白桌面滚轮翻页与弹出层外部点击广播
+/// 启动低级鼠标钩子监听，并由单一工作线程串行维护 WS_EX_TRANSPARENT、点击暴露卡片置顶预览、裸露空白桌面滚轮翻页与弹出层外部点击广播
 #[cfg(windows)]
-pub fn start_hit_test_hook<F, C>(
+pub fn start_hit_test_hook<F, C, P>(
     hwnd_raw: isize,
     tracker: HitRegionTracker,
     desktop_active: Arc<AtomicBool>,
+    overlay_kind: Arc<AtomicU8>,
     on_blank_wheel: F,
     on_outside_click: C,
+    on_card_peek: P,
 ) -> Result<HitTestHookHandle, String>
 where
     F: Fn(i32, i32, i32) + Send + 'static,
     C: Fn(i32, i32, bool) + Send + 'static,
+    P: Fn(bool) + Send + 'static,
 {
     use crate::win32::foreground_hook::query_foreground_is_desktop_with;
     use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -1135,9 +1328,41 @@ where
                 } else {
                     None
                 };
+                let mode = DesktopOverlayKind::from_u8(overlay_kind.load(Ordering::Acquire));
+                // 手动覆盖态全程保持非穿透，确保半透明幕布能接收点击退出；同时保留弹出层外部点击广播
+                if matches!(mode, DesktopOverlayKind::Manual) {
+                    if is_window_click_through(hwnd_raw) {
+                        apply_click_through(hwnd_raw, false);
+                    }
+                    if let Some((cx, cy)) = click_pos {
+                        if worker_tracker.is_outside_click_armed() {
+                            on_outside_click(cx, cy, false);
+                        }
+                    }
+                    continue;
+                }
                 let Some((px, py)) = read_live_cursor_pos(&worker_cursor) else {
                     continue;
                 };
+                // 点击背后元素置顶预览态：工具元素保持可交互，非工具区（含下方应用窗口）立刻穿透；
+                // 一旦点击非工具区（且非原生右键菜单）立即通知宿主沉回桌面层；弹出层外部点击仍正常广播
+                if matches!(mode, DesktopOverlayKind::CardPeek) {
+                    let desired = !worker_tracker.contains_point(px, py);
+                    if is_window_click_through(hwnd_raw) != desired {
+                        apply_click_through(hwnd_raw, desired);
+                    }
+                    if let Some((cx, cy)) = click_pos {
+                        let outside = !worker_tracker.contains_point(cx, cy);
+                        let is_menu = crate::win32::foreground_hook::is_popup_menu_foreground();
+                        if worker_tracker.is_outside_click_armed() {
+                            on_outside_click(cx, cy, outside);
+                        }
+                        if outside && !is_menu {
+                            on_card_peek(false);
+                        }
+                    }
+                    continue;
+                }
                 let mut active = worker_desktop_active.load(Ordering::Acquire);
                 if !active && query_foreground_is_desktop_with(hwnd_raw) {
                     worker_desktop_active.store(true, Ordering::Release);
@@ -1177,6 +1402,15 @@ where
                         ) {
                             on_outside_click(cx, cy, occluded);
                         }
+                    }
+                }
+                // 常规桌面态下点击了暴露在普通应用窗口旁的 Deck Pane 工具元素时，通知宿主按模式决定是否轻量置顶
+                if let Some((cx, cy)) = click_pos {
+                    if worker_tracker.contains_point(cx, cy)
+                        && is_point_on_exposed_desktop(hwnd_raw, cx, cy)
+                        && crate::win32::desktop_overlay::has_visible_app_window(hwnd_raw)
+                    {
+                        on_card_peek(true);
                     }
                 }
                 // 光标落在卡片外的裸露空白桌面（含 14px 卡片缝隙）且未按 Ctrl 时，将滚轮转交给前端右栏翻页（120ms 轻量节流防快滚 IPC 风暴）
@@ -1282,16 +1516,19 @@ where
 
 /// 非 Windows 平台低级鼠标钩子占位实现
 #[cfg(not(windows))]
-pub fn start_hit_test_hook<F, C>(
+pub fn start_hit_test_hook<F, C, P>(
     hwnd_raw: isize,
     _tracker: HitRegionTracker,
     _desktop_active: Arc<AtomicBool>,
+    _overlay_kind: Arc<AtomicU8>,
     _on_blank_wheel: F,
     _on_outside_click: C,
+    _on_card_peek: P,
 ) -> Result<HitTestHookHandle, String>
 where
     F: Fn(i32, i32, i32) + Send + 'static,
     C: Fn(i32, i32, bool) + Send + 'static,
+    P: Fn(bool) + Send + 'static,
 {
     if hwnd_raw == 0 {
         return Err("无效的桌面窗口句柄 0".to_string());
