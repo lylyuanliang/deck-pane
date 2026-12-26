@@ -43,12 +43,20 @@ impl Drop for AutoHideGuard {
             return;
         }
         self.released = true;
-        // 饱和减法防止 TTL 自愈归零后发生 usize 下溢
-        let prev = AUTO_HIDE_SUSPEND_COUNT
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
-                Some(c.saturating_sub(1))
-            })
-            .unwrap_or(0);
+        // 饱和减法防止 TTL 自愈归零后发生 usize 下溢；显式 CAS 循环兼容新旧 Rust 版本（避免 fetch_update 弃用告警）
+        let mut current = AUTO_HIDE_SUSPEND_COUNT.load(Ordering::Acquire);
+        let prev = loop {
+            let next = current.saturating_sub(1);
+            match AUTO_HIDE_SUSPEND_COUNT.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(observed) => break observed,
+                Err(observed) => current = observed,
+            }
+        };
         if prev <= 1 {
             AUTO_HIDE_SUSPEND_DEADLINE_MS.store(0, Ordering::Release);
         }
