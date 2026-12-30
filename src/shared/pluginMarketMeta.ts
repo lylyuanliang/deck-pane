@@ -3,6 +3,7 @@ import type {
   BuiltinPluginAssets,
   LoadedPlugin,
   MarketContributes,
+  MarketDownloads,
   MarketPlugin,
   MarketTag,
 } from "./ipc";
@@ -67,6 +68,56 @@ export function formatPublishedDate(raw?: string | null): string {
   const time = Date.parse(raw);
   if (Number.isNaN(time)) return "";
   return new Date(time).toISOString().slice(0, 10);
+}
+
+/** 将下载量数字压缩为适合卡片展示的短文案（如 1.2k / 1.5万） */
+export function formatDownloadCount(count?: number | null): string {
+  if (typeof count !== "number" || !Number.isFinite(count) || count < 0) {
+    return "";
+  }
+  const value = Math.floor(count);
+  if (value >= 10_000) {
+    const wan = value / 10_000;
+    return `${wan >= 100 ? Math.round(wan) : wan.toFixed(1).replace(/\.0$/, "")}万`;
+  }
+  if (value >= 1_000) {
+    const k = value / 1_000;
+    return `${k >= 100 ? Math.round(k) : k.toFixed(1).replace(/\.0$/, "")}k`;
+  }
+  return String(value);
+}
+
+/** 提取卡片底部展示的下载量短文案（优先近 30 天） */
+export function formatMarketDownloadsBadge(
+  downloads?: MarketDownloads | null,
+): string {
+  if (!downloads) return "";
+  if (typeof downloads.month === "number" && Number.isFinite(downloads.month)) {
+    return `${formatDownloadCount(downloads.month)}/月`;
+  }
+  if (typeof downloads.total === "number" && Number.isFinite(downloads.total)) {
+    return formatDownloadCount(downloads.total);
+  }
+  if (typeof downloads.week === "number" && Number.isFinite(downloads.week)) {
+    return `${formatDownloadCount(downloads.week)}/周`;
+  }
+  return "";
+}
+
+/** 用于热度排序的下载量权重（缺失返回 -1，自动排在有数据插件之后） */
+export function marketDownloadsSortScore(plugin: MarketPlugin): number {
+  const downloads = plugin.downloads;
+  if (!downloads) return -1;
+  if (typeof downloads.month === "number" && Number.isFinite(downloads.month)) {
+    return downloads.month;
+  }
+  if (typeof downloads.total === "number" && Number.isFinite(downloads.total)) {
+    return downloads.total;
+  }
+  if (typeof downloads.week === "number" && Number.isFinite(downloads.week)) {
+    return downloads.week;
+  }
+  return -1;
 }
 
 /** 构造标签 ID → 中文显示名映射表（词表外标签原样兜底） */

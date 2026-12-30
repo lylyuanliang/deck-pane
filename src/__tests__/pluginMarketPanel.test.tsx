@@ -516,4 +516,44 @@ describe("PluginMarketPanel 发现页", () => {
     );
     expect(screen.queryByTestId("plugin-detail-modal")).toBeNull();
   });
+
+  it("展示 npm 下载量徽标、详情热度并支持按热度降序排序", async () => {
+    marketMocks.pluginMarketIndex.mockResolvedValue(
+      payload([
+        {
+          ...themePlugin,
+          downloads: { week: 12, month: 42, updatedAt: "2026-12-30T03:00:00Z", source: "npm" },
+        },
+        {
+          ...cardPlugin,
+          downloads: { week: 300, month: 1520, updatedAt: "2026-12-30T03:00:00Z", source: "npm" },
+        },
+      ]),
+    );
+    renderPanel();
+    await screen.findByTestId("plugin-downloads-@deckpane/themes-atelier");
+
+    expect(
+      screen.getByTestId("plugin-downloads-@deckpane/themes-atelier"),
+    ).toHaveTextContent("42/月");
+    expect(
+      screen.getByTestId("plugin-downloads-@deckpane/plugin-commands"),
+    ).toHaveTextContent("1.5k/月");
+
+    // 切换「按热度」后高下载量排在首位
+    fireEvent.click(screen.getByTestId("plugin-sort-downloads"));
+    const cards = screen
+      .getByTestId("plugin-market-grid")
+      .querySelectorAll("article");
+    expect(cards[0]).toHaveAttribute(
+      "data-testid",
+      "plugin-card-@deckpane/plugin-commands",
+    );
+
+    // 打开详情弹窗可查看近 30 天与近 7 天热度
+    fireEvent.click(screen.getByTestId("plugin-title-@deckpane/plugin-commands"));
+    expect(await screen.findByTestId("plugin-detail-downloads")).toHaveTextContent(
+      "近30天 1.5k · 近7天 300",
+    );
+  });
 });

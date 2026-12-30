@@ -2158,6 +2158,15 @@ export interface MarketContributes {
   workspaceLayouts?: number;
 }
 
+/** 插件下载热度统计（来自索引可选 downloads 字段） */
+export interface MarketDownloads {
+  week?: number | null;
+  month?: number | null;
+  total?: number | null;
+  updatedAt?: string | null;
+  source?: string | null;
+}
+
 /** 市场里的插件条目 */
 export interface MarketPlugin {
   name: string;
@@ -2187,6 +2196,8 @@ export interface MarketPlugin {
   yankedReason?: string | null;
   /** 索引摘要：是否至少包含一张声明了有效 busContract 的卡片 */
   hasBusContract?: boolean;
+  /** 可选下载热度统计（当前来源为 npm 官方统计 API，按天刷新） */
+  downloads?: MarketDownloads | null;
 }
 
 /** 市场标签词表项 */

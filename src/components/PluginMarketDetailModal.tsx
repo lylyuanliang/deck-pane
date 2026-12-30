@@ -7,11 +7,12 @@ import { ModalPortal } from "./ModalPortal";
 import { PluginCardCover } from "./PluginCardCover";
 import { PluginIcon } from "./PluginIcon";
 import { PluginImagePreviewModal } from "./PluginImagePreviewModal";
-import type { MarketVersion } from "../shared/ipc";
+import type { MarketDownloads, MarketVersion } from "../shared/ipc";
 import { parseMarkdownLite } from "../shared/markdownLite";
 import { isSafeHttpUrl } from "../shared/pluginAssets";
 import {
   capabilityLabel,
+  formatDownloadCount,
   formatPublishedDate,
   type ImageCandidateGroup,
 } from "../shared/pluginMarketMeta";
@@ -41,6 +42,7 @@ export interface PluginMarketDetailModalProps {
   contributesSummary?: string[];
   updatedAt?: string;
   hostRequires?: string | null;
+  downloads?: MarketDownloads | null;
   permissions: string[];
   /** 头部右侧主操作区（安装/更新 或 启用开关/卸载） */
   headerActions: ReactNode;
@@ -114,6 +116,7 @@ export function PluginMarketDetailModal({
   contributesSummary = [],
   updatedAt,
   hostRequires,
+  downloads,
   permissions,
   headerActions,
   versions,
@@ -335,6 +338,35 @@ export function PluginMarketDetailModal({
                     : "-"}
                 </div>
               </div>
+              {downloads &&
+                (typeof downloads.month === "number" ||
+                  typeof downloads.week === "number" ||
+                  typeof downloads.total === "number") && (
+                  <div data-testid="plugin-detail-downloads">
+                    <div style={{ color: "var(--td-text-muted)" }}>
+                      下载热度（参考）
+                    </div>
+                    <div
+                      style={{ color: "var(--td-text-primary)" }}
+                      title="来自 npm 官方公开下载统计，按天更新，仅供热度参考"
+                    >
+                      {[
+                        typeof downloads.month === "number"
+                          ? `近30天 ${formatDownloadCount(downloads.month)}`
+                          : "",
+                        typeof downloads.week === "number"
+                          ? `近7天 ${formatDownloadCount(downloads.week)}`
+                          : "",
+                        typeof downloads.month !== "number" &&
+                        typeof downloads.total === "number"
+                          ? `累计 ${formatDownloadCount(downloads.total)}`
+                          : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </div>
+                  </div>
+                )}
               <div>
                 <div style={{ color: "var(--td-text-muted)" }}>宿主要求</div>
                 <div

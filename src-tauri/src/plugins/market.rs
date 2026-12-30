@@ -100,6 +100,22 @@ pub struct MarketContributes {
     pub orb: u32,
 }
 
+/// 插件下载量摘要（来自索引可选 `downloads` 字段，当前来源为 npm 官方统计 API）
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketDownloads {
+    #[serde(default)]
+    pub week: Option<u64>,
+    #[serde(default)]
+    pub month: Option<u64>,
+    #[serde(default)]
+    pub total: Option<u64>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
 /// 索引里的插件条目
 ///
 /// 索引 JSON 是 camelCase（pluginId / defaultVersion / hostRequires），
@@ -155,6 +171,9 @@ pub struct MarketPlugin {
     /// 索引摘要：是否至少包含一张声明了有效 busContract 的卡片
     #[serde(default)]
     pub has_bus_contract: bool,
+    /// 可选下载热度统计（缺失时旧索引与老版本客户端均完全兼容）
+    #[serde(default)]
+    pub downloads: Option<MarketDownloads>,
 }
 
 impl MarketPlugin {
@@ -287,10 +306,23 @@ impl Serialize for MarketContributes {
     }
 }
 
+impl Serialize for MarketDownloads {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer.serialize_struct("MarketDownloads", 5)?;
+        s.serialize_field("week", &self.week)?;
+        s.serialize_field("month", &self.month)?;
+        s.serialize_field("total", &self.total)?;
+        s.serialize_field("updatedAt", &self.updated_at)?;
+        s.serialize_field("source", &self.source)?;
+        s.end()
+    }
+}
+
 impl Serialize for MarketPlugin {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("MarketPlugin", 21)?;
+        let mut s = serializer.serialize_struct("MarketPlugin", 22)?;
         s.serialize_field("name", &self.name)?;
         s.serialize_field("pluginId", &self.plugin_id)?;
         s.serialize_field("title", &self.title)?;
@@ -312,6 +344,7 @@ impl Serialize for MarketPlugin {
         s.serialize_field("yanked", &self.yanked)?;
         s.serialize_field("yankedReason", &self.yanked_reason)?;
         s.serialize_field("hasBusContract", &self.has_bus_contract)?;
+        s.serialize_field("downloads", &self.downloads)?;
         s.end()
     }
 }
@@ -1059,6 +1092,7 @@ mod tests {
             "license": "MIT",
             "keywords": ["demo", "card"],
             "contributes": { "themes": 0, "cardTypes": 2, "orb": 1 },
+            "downloads": { "week": 18, "month": 120, "updatedAt": "2026-12-30T03:00:00Z", "source": "npm" },
             "versions": []
           }]
         }"#;
@@ -1074,16 +1108,22 @@ mod tests {
         let contributes = plugin.contributes.as_ref().expect("应有 contributes");
         assert_eq!(contributes.card_types, 2);
         assert_eq!(contributes.orb, 1);
+        let downloads = plugin.downloads.as_ref().expect("应有 downloads");
+        assert_eq!(downloads.week, Some(18));
+        assert_eq!(downloads.month, Some(120));
+        assert_eq!(downloads.source.as_deref(), Some("npm"));
 
         let serialized = serde_json::to_value(plugin).expect("应能序列化");
         assert_eq!(serialized["repository"], "https://github.com/example/demo");
         assert_eq!(serialized["contributes"]["cardTypes"], 2);
+        assert_eq!(serialized["downloads"]["month"], 120);
 
         // 旧缓存缺少上述字段时仍能正常解析
         let legacy = parse_index(VALID).expect("旧索引应兼容");
         assert!(legacy.plugins[0].repository.is_none());
         assert!(legacy.plugins[0].contributes.is_none());
         assert!(legacy.plugins[0].keywords.is_empty());
+        assert!(legacy.plugins[0].downloads.is_none());
         assert!(legacy.builtin_assets.is_empty());
     }
 

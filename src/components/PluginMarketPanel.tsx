@@ -1,5 +1,6 @@
 // 插件市场发现页：自适应卡片网格 + 动态有效标签筛选 + 独立详情弹窗 + 历史版本安装
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Download } from "lucide-react";
 import { satisfiesVersion } from "../shared/version";
 import { describeMarketErrorCode } from "../shared/marketErrors";
 import { ModalPortal } from "./ModalPortal";
@@ -13,8 +14,10 @@ import {
   buildTagLabelMap,
   displayMarketVersion,
   formatContributes,
+  formatMarketDownloadsBadge,
   formatPublishedDate,
   localizedText,
+  marketDownloadsSortScore,
   marketIconCandidates,
   marketScreenshotGroups,
 } from "../shared/pluginMarketMeta";
@@ -70,6 +73,7 @@ export function PluginMarketPanel({
   const [query, setQuery] = useState("");
   const [capability, setCapability] = useState("all");
   const [activeTags, setActiveTags] = useState<string[]>([]);
+  const [sortBy, setSortBy] = useState<"default" | "downloads">("default");
   const [installs, setInstalls] = useState<Record<string, InstallState>>({});
   const [updates, setUpdates] = useState<PluginUpdateInfo[]>([]);
   const [selectedName, setSelectedName] = useState<string | null>(null);
@@ -173,7 +177,7 @@ export function PluginMarketPanel({
 
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
-    return plugins.filter((plugin) => {
+    const list = plugins.filter((plugin) => {
       if (capability !== "all") {
         const caps = plugin.capabilities ?? [];
         if (!caps.includes(capability)) return false;
@@ -197,7 +201,15 @@ export function PluginMarketPanel({
         .toLowerCase();
       return haystack.includes(keyword);
     });
-  }, [plugins, capability, activeTags, query, tagLabelMap]);
+    if (sortBy === "downloads") {
+      return [...list].sort((a, b) => {
+        const diff = marketDownloadsSortScore(b) - marketDownloadsSortScore(a);
+        if (diff !== 0) return diff;
+        return a.name.localeCompare(b.name);
+      });
+    }
+    return list;
+  }, [plugins, capability, activeTags, query, tagLabelMap, sortBy]);
 
   const isInstalled = useCallback(
     (pluginId: string) =>
@@ -579,6 +591,32 @@ export function PluginMarketPanel({
               color: "var(--td-text-primary)",
             }}
           />
+          <button
+            type="button"
+            data-testid="plugin-sort-downloads"
+            onClick={() =>
+              setSortBy((prev) => (prev === "downloads" ? "default" : "downloads"))
+            }
+            title="按 npm 近 30 天下载热度降序排列"
+            className="cursor-pointer whitespace-nowrap rounded-full border px-2.5 py-1 text-[0.6875rem] transition-colors"
+            style={{
+              borderColor:
+                sortBy === "downloads"
+                  ? "var(--td-accent)"
+                  : "var(--td-card-border)",
+              color:
+                sortBy === "downloads"
+                  ? "var(--td-accent)"
+                  : "var(--td-text-secondary)",
+              background:
+                sortBy === "downloads"
+                  ? "rgba(var(--td-card-rgb) / 0.85)"
+                  : "transparent",
+              fontWeight: sortBy === "downloads" ? 600 : 400,
+            }}
+          >
+            按热度
+          </button>
         </div>
         <div
           className="ml-auto flex items-center gap-2 text-[0.6875rem]"
@@ -732,7 +770,26 @@ export function PluginMarketPanel({
                     )}
                   </>
                 }
-                footerMeta={plugin.author ? `作者 · ${plugin.author}` : plugin.name}
+                footerMeta={(() => {
+                  const dlBadge = formatMarketDownloadsBadge(plugin.downloads);
+                  const authorLabel = plugin.author
+                    ? `作者 · ${plugin.author}`
+                    : plugin.name;
+                  if (!dlBadge) return authorLabel;
+                  return (
+                    <span className="inline-flex min-w-0 items-center gap-2">
+                      <span className="truncate">{authorLabel}</span>
+                      <span
+                        data-testid={`plugin-downloads-${plugin.name}`}
+                        title="npm 官方下载统计参考（按天更新）"
+                        className="inline-flex shrink-0 items-center gap-0.5 tabular-nums opacity-85"
+                      >
+                        <Download className="h-3 w-3 shrink-0" />
+                        {dlBadge}
+                      </span>
+                    </span>
+                  );
+                })()}
                 actions={renderInstallAction(plugin)}
                 onOpenDetail={() => openDetail(plugin)}
                 onSelectTag={(tagId) => {
@@ -773,6 +830,7 @@ export function PluginMarketPanel({
           contributesSummary={formatContributes(selectedPlugin.contributes)}
           updatedAt={formatPublishedDate(selectedVersionEntry?.publishedAt)}
           hostRequires={selectedPlugin.hostRequires}
+          downloads={selectedPlugin.downloads}
           permissions={selectedVersionEntry?.permissions ?? []}
           headerActions={renderInstallAction(selectedPlugin)}
           versions={selectedPlugin.versions ?? []}
