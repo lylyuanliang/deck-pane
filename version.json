@@ -8,5 +8,20 @@
     "主题化右键级联二级菜单与「新建」功能：DeckContextMenuHost 新增通用 children 二级菜单与内联输入表单，复用宿主 ShellNew 模板清单在桌面原子新建文件夹/文档/自定义文件，并同步加入当前工作区",
     "插件市场下载热度与稳定性修复：兼容解析索引可选 downloads 字段，卡片与详情页展示 npm 近 30 天/近 7 天下载热度参考并支持按热度排序；修复更新无关插件误触发工作区重载的 onLoad 竞态，并实时向沙箱工作区透传 singleClickOpen 设置"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v2.6.0-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "1b27dfe0baa83b56e409de13f1737751afd6eaf20914463215646087d7a8f281",
+      "size": 8167474,
+      "sizeText": "7.79 MiB"
+    },
+    {
+      "name": "DeckPane-v2.6.0-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "98df913adfb2b0074dc6cfd2c18950603487e284d455021515b3f6e0278b6568",
+      "size": 6782056,
+      "sizeText": "6.47 MiB"
+    }
+  ]
 }
