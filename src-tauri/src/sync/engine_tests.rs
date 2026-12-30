@@ -289,6 +289,7 @@ fn make_card_type(type_id: &str, unique: bool, sync: Option<CardSyncSpec>) -> Ca
         unique,
         bus_contract: None,
         sync,
+        workspace_size: None,
     }
 }
 

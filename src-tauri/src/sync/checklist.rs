@@ -251,6 +251,7 @@ mod tests {
             unique,
             bus_contract: None,
             sync,
+            workspace_size: None,
         }
     }
 

@@ -22,8 +22,13 @@ export function useWorkspaceSlotFit(
     const measured = new Map<HTMLElement, { slot: WorkspaceCardSlot; border: number; last: number }>();
     for (const { slot, card, active } of slots) {
       if (!active || !slot.fitMaxHeight || slot.expanded || card.hidden || resolveCardPrivacy(card, plugins)) continue;
-      const type = findCardTypeContribution(plugins, card.pluginTypeId);
-      if (type?.rendering === "sandbox") continue;
+      if (card.pluginTypeId) {
+        const type = findCardTypeContribution(plugins, card.pluginTypeId);
+        // 插件卡片省略 rendering 时默认为 sandbox（manifest.rs），不能按 DOM 自然高度测量，避免在 iframe 挂载前测到加载占位态覆盖 workspacePreferredHeight。
+        if (!type || (type.rendering ?? "sandbox") !== "native") continue;
+      } else if (card.kind === "plugin") {
+        continue;
+      }
       const wrapper = elements.current.get(card.id);
       const shell = wrapper?.querySelector<HTMLElement>('[data-td-preview="true"]');
       if (!wrapper || !shell || shell.dataset.tdCardShell === "shaped" || shell.querySelector("iframe")) continue;

@@ -7,6 +7,7 @@ import { listenDesktopShortcutsChanged, listenPluginsUpdated, readPluginEntry, t
 import type { OrganizerLayout } from "../shared/organizerLayout";
 import type { CardInstance, DesktopRect, DockEdge } from "../shared/types";
 import { openDeckContextMenu } from "../shared/nativeContextMenu";
+import { buildDesktopNewMenuAction } from "../shared/desktopNewMenu";
 import { buildPluginContextMenuRequest } from "../shared/pluginUiBridge";
 import {
   WORKSPACE_LAYOUT_RESTORED_EVENT,
@@ -157,6 +158,7 @@ export function SandboxWorkspaceStage(props: Props) {
         variant: layout.variant,
         options: layout.options,
         visible: visible && !document.hidden,
+        singleClickOpen: singleClickOpen === true,
         entries: enrichedEntries,
         cards: cardSummaries,
         organizer: organizerSnapshot,
@@ -166,7 +168,7 @@ export function SandboxWorkspaceStage(props: Props) {
     if (!initial && previous?.signature === signature && previous.state === state) return;
     frame.current.contentWindow.postMessage({ ...context, config: state }, "*");
     lastContext.current = { signature, state };
-  }, [layout, dockEdge, width, height, themeTokens, visible, enrichedEntries, cardSummaries, organizerSnapshot]);
+  }, [layout, dockEdge, width, height, themeTokens, visible, singleClickOpen, enrichedEntries, cardSummaries, organizerSnapshot]);
 
   useEffect(() => {
     send();
@@ -438,6 +440,41 @@ export function SandboxWorkspaceStage(props: Props) {
                   postEvent("workspace.contextMenuAction", { requestId, actionId }),
                 () => {},
               );
+              const rawActions = Array.isArray(params.actions) ? params.actions : [];
+              const desktopNewRaw = rawActions.find(
+                (item) =>
+                  item &&
+                  typeof item === "object" &&
+                  !Array.isArray(item) &&
+                  (item as { builtin?: unknown }).builtin === "desktop-new" &&
+                  typeof (item as { id?: unknown }).id === "string",
+              ) as { id: string; label?: unknown; group?: unknown } | undefined;
+              if (desktopNewRaw && current.replaces.includes("desktop-organizer")) {
+                const desktopNewAction = await buildDesktopNewMenuAction({
+                  id: desktopNewRaw.id,
+                  label:
+                    typeof desktopNewRaw.label === "string" && desktopNewRaw.label.trim()
+                      ? desktopNewRaw.label.trim().slice(0, 40)
+                      : "新建",
+                  group:
+                    typeof desktopNewRaw.group === "string" && desktopNewRaw.group.trim()
+                      ? desktopNewRaw.group.trim().slice(0, 32)
+                      : undefined,
+                  onCreated: (created) => {
+                    postEvent("workspace.contextMenuResult", {
+                      requestId,
+                      action: "created",
+                      item: created,
+                    });
+                  },
+                });
+                const idx = request.actions.findIndex((a) => a.id === desktopNewRaw.id);
+                if (idx >= 0) {
+                  request.actions[idx] = desktopNewAction;
+                } else {
+                  request.actions.push(desktopNewAction);
+                }
+              }
               openDeckContextMenu(request);
               return { ok: true };
             },

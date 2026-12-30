@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SandboxWorkspaceStage } from "../components/SandboxWorkspaceStage";
 import { listenDesktopShortcutsChanged, listenPluginsUpdated, readPluginEntry, readWorkspaceLayoutConfig } from "../shared/ipc";
+import { clearDesktopNewTemplatesCache } from "../shared/desktopNewMenu";
 import { WORKSPACE_LAYOUT_RESTORED_EVENT, WORKSPACE_LAYOUT_RESTORED_KEY } from "../shared/customWorkspaceSnapshot";
 import { registerContextMenuHost, type DeckContextMenuRequest } from "../shared/nativeContextMenu";
 import type { SandboxLayout } from "../shared/sandboxWorkspace";
@@ -13,6 +14,15 @@ vi.mock("../shared/ipc", async importOriginal => ({
   readWorkspaceLayoutConfig: vi.fn(async () => ({ display: "compact" })),
   listenDesktopShortcutsChanged: vi.fn(async () => () => {}),
   listenPluginsUpdated: vi.fn(async () => () => {}),
+  listDesktopNewTemplates: vi.fn(async () => [
+    { id: "folder", label: "文件夹", extension: "", defaultName: "新建文件夹", isDir: true, iconKind: "folder" },
+    { id: "txt", label: "文本文档", extension: ".txt", defaultName: "新建文本文档.txt", isDir: false, iconKind: "text" },
+  ]),
+  createDesktopItem: vi.fn(async ({ templateId }: { templateId: string }) => ({
+    path: `C:\\Users\\demo\\Desktop\\${templateId === "folder" ? "新建文件夹" : "新建文本文档.txt"}`,
+    name: templateId === "folder" ? "新建文件夹" : "新建文本文档.txt",
+    isDir: templateId === "folder",
+  })),
 }));
 
 function input() {
@@ -517,7 +527,7 @@ describe("沙箱工作区桌面接线", () => {
       await waitFor(() => expect(captured.current?.kind).toBe("custom"));
       const blankMenu = captured.current;
       if (blankMenu && blankMenu.kind === "custom") {
-        await blankMenu.actions[0].onSelect();
+        await blankMenu.actions[0].onSelect?.();
       }
       expect(sent).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -531,6 +541,166 @@ describe("沙箱工作区桌面接线", () => {
     } finally {
       unregister();
     }
+  });
+
+  it("为接管 desktop-organizer 的工作区注入新建二级菜单并回传 created 事件", async () => {
+    clearDesktopNewTemplatesCache();
+    const captured: { current: DeckContextMenuRequest | null } = { current: null };
+    const unregister = registerContextMenuHost((req) => {
+      captured.current = req;
+    });
+    try {
+      const props = input();
+      props.layout = { ...props.layout, replaces: ["desktop-organizer"] };
+      render(<SandboxWorkspaceStage {...props} />);
+      const frame = await screen.findByTitle<HTMLIFrameElement>("主题工作区");
+      const sent = vi.spyOn(frame.contentWindow!, "postMessage");
+
+      act(() => {
+        window.dispatchEvent(new MessageEvent("message", {
+          origin: "null",
+          source: frame.contentWindow,
+          data: {
+            type: "td-rpc-request",
+            reqId: "ctx-new-1",
+            pluginId: "test.layout",
+            method: "ui.contextMenu",
+            params: {
+              kind: "custom",
+              requestId: "r-new-1",
+              title: "琥珀工作区",
+              x: 40,
+              y: 50,
+              actions: [
+                { id: "desktopNew", label: "新建", icon: "folder-plus", builtin: "desktop-new" },
+                { id: "preferences", label: "个性化", icon: "star" },
+              ],
+            },
+          },
+        }));
+      });
+
+      await waitFor(() => expect(captured.current?.kind).toBe("custom"));
+      const menu = captured.current;
+      expect(menu && menu.kind === "custom" ? menu.actions[0].children?.length : 0).toBe(3);
+      if (menu && menu.kind === "custom") {
+        await menu.actions[0].children?.[1].onSelect?.();
+      }
+      expect(sent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "td-host-event",
+          pluginId: "test.layout",
+          event: "workspace.contextMenuResult",
+          payload: {
+            requestId: "r-new-1",
+            action: "created",
+            item: {
+              path: "C:\\Users\\demo\\Desktop\\新建文本文档.txt",
+              name: "新建文本文档.txt",
+              isDir: false,
+            },
+          },
+        }),
+        "*",
+      );
+    } finally {
+      unregister();
+    }
+  });
+
+  it("向沙箱工作区上下文透传 singleClickOpen 并随设置切换即时更新", async () => {
+    const props = { ...input(), singleClickOpen: false };
+    const { rerender } = render(<SandboxWorkspaceStage {...props} />);
+    const frame = await screen.findByTitle<HTMLIFrameElement>("主题工作区");
+    const sent = vi.spyOn(frame.contentWindow!, "postMessage");
+    fireEvent.load(frame);
+
+    await waitFor(() =>
+      expect(sent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "td-plugin-context",
+          workspace: expect.objectContaining({ singleClickOpen: false }),
+        }),
+        "*",
+      ),
+    );
+
+    sent.mockClear();
+    rerender(<SandboxWorkspaceStage {...props} singleClickOpen={true} />);
+    await waitFor(() =>
+      expect(sent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "td-plugin-context",
+          workspace: expect.objectContaining({ singleClickOpen: true }),
+        }),
+        "*",
+      ),
+    );
+  });
+
+  it("省略 rendering 的默认沙箱插件卡不会触发 useWorkspaceSlotFit 测量覆盖推荐高度", async () => {
+    const props = input();
+    props.cards = [{
+      id: "clip-1",
+      kind: "plugin",
+      pluginTypeId: "clipboard-history",
+      title: "剪贴板历史",
+      hidden: false,
+      pinnedInDrawer: false,
+      drawerOrder: 0,
+      desktopLayout: { xPct: 0, yPct: 0, width: 280, height: 260 },
+      items: [],
+    }] as CardInstance[];
+    props.plugins = [{
+      manifest: {
+        apiVersion: "1.0",
+        id: "builtin.clipboard",
+        name: "剪贴板历史",
+        version: "2.0.1",
+        permissions: [],
+        contributes: {
+          cardTypes: [{
+            typeId: "clipboard-history",
+            title: "剪贴板历史",
+            entry: "dist/index.html",
+            defaultSize: { width: 280, height: 260 },
+            workspaceSize: { preferredHeight: 560, maxHeight: 720 },
+          }],
+        },
+      },
+      enabled: true,
+      themes: [],
+      dir: "",
+    }] as never;
+    const { container } = render(<SandboxWorkspaceStage {...props} />);
+    const frame = await screen.findByTitle<HTMLIFrameElement>("主题工作区");
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", {
+        origin: "null",
+        source: frame.contentWindow,
+        data: {
+          type: "td-rpc-request",
+          reqId: "slot-fit-sandbox",
+          pluginId: "test.layout",
+          method: "workspace.setSlots",
+          params: {
+            slots: [{
+              cardId: "clip-1",
+              x: 400,
+              y: 100,
+              width: 520,
+              height: 560,
+              expanded: false,
+              fitMaxHeight: 720,
+            }],
+          },
+        },
+      }));
+    });
+    await waitFor(() =>
+      expect(container.querySelector('[data-workspace-slot-id="clip-1"]')).not.toBeNull(),
+    );
+    expect(container.querySelector('[data-workspace-fit="true"]')).toBeNull();
   });
 
   it("收到 td-workspace-slot-positions 快路径消息时直接更新 transform 与 clipPath", async () => {

@@ -252,6 +252,21 @@ pub struct CardTypeContribution {
     /// 可选：声明式云同步参与策略
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<CardSyncSpec>,
+    /// 可选：卡片在沙箱工作区中的推荐高度提示（不影响经典桌面 desktopLayout）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_size: Option<WorkspaceSizeHint>,
+}
+
+/// 卡片在沙箱工作区中的可选推荐高度提示
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSizeHint {
+    /// 推荐高度（逻辑 px）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_height: Option<u32>,
+    /// 自动撑高的舒适上限（逻辑 px，用于区分小挂件与长列表卡片）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<u32>,
 }
 
 /// 卡片默认尺寸规格
@@ -1000,5 +1015,58 @@ mod tests {
         let serialized =
             serde_json::to_value(&parsed_default.contributes.card_types[0]).expect("应可序列化");
         assert!(serialized.get("sync").is_none());
+    }
+
+    #[test]
+    fn parses_optional_workspace_size_hint() {
+        let with_hint = r#"{
+            "apiVersion": "1.0",
+            "id": "demo.ws-size",
+            "name": "工作区尺寸示例",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "cardTypes": [{
+                    "typeId": "demo-ws-size",
+                    "title": "尺寸卡",
+                    "entry": "index.html",
+                    "defaultSize": { "width": 288, "height": 272 },
+                    "workspaceSize": { "preferredHeight": 296, "maxHeight": 320 }
+                }]
+            }
+        }"#;
+        let parsed =
+            parse_and_validate_manifest(with_hint).expect("带 workspaceSize 的清单应通过校验");
+        assert_eq!(
+            parsed.contributes.card_types[0].workspace_size,
+            Some(WorkspaceSizeHint {
+                preferred_height: Some(296),
+                max_height: Some(320),
+            })
+        );
+
+        let without_hint = r#"{
+            "apiVersion": "1.0",
+            "id": "demo.no-ws-size",
+            "name": "默认尺寸示例",
+            "version": "1.0.0",
+            "permissions": [],
+            "contributes": {
+                "cardTypes": [{
+                    "typeId": "demo-no-ws-size",
+                    "title": "默认卡",
+                    "entry": "index.html",
+                    "defaultSize": { "width": 280, "height": 260 }
+                }]
+            }
+        }"#;
+        let parsed_default =
+            parse_and_validate_manifest(without_hint).expect("省略 workspaceSize 的清单应通过校验");
+        assert!(parsed_default.contributes.card_types[0]
+            .workspace_size
+            .is_none());
+        let serialized =
+            serde_json::to_value(&parsed_default.contributes.card_types[0]).expect("应可序列化");
+        assert!(serialized.get("workspaceSize").is_none());
     }
 }

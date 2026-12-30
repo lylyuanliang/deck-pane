@@ -437,4 +437,94 @@ describe("工作区宿主桥", () => {
     expect((await rpc("workspace.action", { action: "openWindowsSettings", page: "ms-settings:display" })).error).toBeDefined();
     expect(openWindowsSettingsPage).toHaveBeenCalledTimes(2);
   });
+
+  it("buildWorkspaceCardSummaries 透传插件 workspaceSize 并回退内置推荐高度，不修改 desktopLayout", () => {
+    const cards = [
+      {
+        id: "c-clip",
+        kind: "plugin",
+        pluginTypeId: "clipboard-history",
+        title: "剪贴板历史",
+        hidden: false,
+        items: [],
+        desktopLayout: { xPct: 0, yPct: 0, width: 368, height: 240 },
+        pinnedInDrawer: false,
+        drawerOrder: 0,
+      },
+      {
+        id: "c-pet",
+        kind: "plugin",
+        pluginTypeId: "pixel-buddy",
+        title: "像素小搭子",
+        hidden: false,
+        items: [],
+        desktopLayout: { xPct: 0, yPct: 0, width: 368, height: 272 },
+        pinnedInDrawer: false,
+        drawerOrder: 1,
+      },
+      {
+        id: "c-custom",
+        kind: "plugin",
+        pluginTypeId: "demo-custom",
+        title: "超限插件",
+        hidden: false,
+        items: [],
+        desktopLayout: { xPct: 0, yPct: 0, width: 300, height: 220 },
+        pinnedInDrawer: false,
+        drawerOrder: 2,
+      },
+    ] as CardInstance[];
+    const fakePlugins = [
+      {
+        pluginDir: "plugins/pixel-buddy",
+        manifest: {
+          apiVersion: "1.0",
+          id: "custom.pixel-buddy",
+          name: "像素小搭子",
+          version: "1.1.0",
+          permissions: [],
+          contributes: {
+            cardTypes: [{
+              typeId: "pixel-buddy",
+              title: "像素小搭子",
+              entry: "dist/index.html",
+              defaultSize: { width: 288, height: 272 },
+              workspaceSize: { preferredHeight: 296, maxHeight: 320 },
+            }],
+          },
+        },
+        themes: [],
+      },
+      {
+        pluginDir: "plugins/demo-custom",
+        manifest: {
+          apiVersion: "1.0",
+          id: "demo.custom",
+          name: "超限插件",
+          version: "1.0.0",
+          permissions: [],
+          contributes: {
+            cardTypes: [{
+              typeId: "demo-custom",
+              title: "超限插件",
+              entry: "dist/index.html",
+              defaultSize: { width: 300, height: 220 },
+              workspaceSize: { preferredHeight: 9999, maxHeight: 100 },
+            }],
+          },
+        },
+        themes: [],
+      },
+    ] as unknown as LoadedPlugin[];
+
+    const summaries = buildWorkspaceCardSummaries(cards, fakePlugins, []);
+    const clip = summaries.find((s) => s.id === "c-clip");
+    const pet = summaries.find((s) => s.id === "c-pet");
+    const custom = summaries.find((s) => s.id === "c-custom");
+
+    expect(clip).toMatchObject({ preferredHeight: 240, workspacePreferredHeight: 560, workspaceMaxHeight: 720 });
+    expect(pet).toMatchObject({ preferredHeight: 272, workspacePreferredHeight: 296, workspaceMaxHeight: 320 });
+    expect(custom).toMatchObject({ workspacePreferredHeight: 1400, workspaceMaxHeight: 1400 });
+    expect(cards[0].desktopLayout.height).toBe(240);
+  });
 });

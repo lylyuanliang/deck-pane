@@ -37,6 +37,9 @@ export interface WorkspaceCardSummary {
   /** 卡片推荐宽高（优先取 classic desktopLayout，其次插件 defaultSize / 内置模板 defaultSize） */
   preferredWidth?: number;
   preferredHeight?: number;
+  /** 沙箱工作区专用推荐高度/上限（来自插件 manifest.workspaceSize 或内置默认，不影响经典桌面） */
+  workspacePreferredHeight?: number;
+  workspaceMaxHeight?: number;
 }
 
 /** 沙箱上报的方案 A 真实卡片槽位矩形（逻辑 px，严格裁剪至视口） */
@@ -114,11 +117,66 @@ export function isWorkspaceTransition(prev: LoadedTheme, next: LoadedTheme) {
   return false;
 }
 
+/** 内置/官方常见卡片在沙箱工作区中的默认推荐高度兜底（插件自身声明 workspaceSize 时优先生效） */
+const BUILTIN_WORKSPACE_SIZE_HINTS: Record<string, { preferredHeight: number; maxHeight: number }> = {
+  "clipboard-history": { preferredHeight: 560, maxHeight: 720 },
+  "ai-assistant": { preferredHeight: 600, maxHeight: 760 },
+  mail: { preferredHeight: 540, maxHeight: 720 },
+  notes: { preferredHeight: 500, maxHeight: 680 },
+  "todo-list": { preferredHeight: 520, maxHeight: 700 },
+  "quick-commands": { preferredHeight: 460, maxHeight: 640 },
+  container: { preferredHeight: 480, maxHeight: 680 },
+  vault: { preferredHeight: 360, maxHeight: 520 },
+};
+
+const clampWorkspaceHintHeight = (v: unknown): number | undefined => {
+  if (typeof v !== "number" || !Number.isFinite(v)) return undefined;
+  return Math.max(160, Math.min(1400, Math.round(v)));
+};
+
+function resolveWorkspaceSizeHint(
+  card: CardInstance,
+  plugins: LoadedPlugin[],
+): { workspacePreferredHeight?: number; workspaceMaxHeight?: number } {
+  let rawPref: number | undefined;
+  let rawMax: number | undefined;
+  if (card.pluginTypeId) {
+    for (const p of plugins) {
+      const ct = p.manifest.contributes.cardTypes?.find(t => t.typeId === card.pluginTypeId);
+      if (ct?.workspaceSize) {
+        rawPref = clampWorkspaceHintHeight(ct.workspaceSize.preferredHeight);
+        rawMax = clampWorkspaceHintHeight(ct.workspaceSize.maxHeight);
+        break;
+      }
+    }
+  }
+  if (rawPref === undefined && rawMax === undefined) {
+    const key = card.pluginTypeId || card.kind;
+    const fallback = BUILTIN_WORKSPACE_SIZE_HINTS[key];
+    if (fallback) {
+      rawPref = fallback.preferredHeight;
+      rawMax = fallback.maxHeight;
+    }
+  }
+  if (rawPref !== undefined && rawMax !== undefined && rawMax < rawPref) {
+    rawMax = rawPref;
+  }
+  return {
+    ...(rawPref !== undefined ? { workspacePreferredHeight: rawPref } : {}),
+    ...(rawMax !== undefined ? { workspaceMaxHeight: rawMax } : {}),
+  };
+}
+
 /** 解析卡片推荐尺寸：优先使用用户在桌面保存的 desktopLayout，回退至插件/内置模板声明的 defaultSize。 */
 function resolvePreferredCardSize(
   card: CardInstance,
   plugins: LoadedPlugin[],
-): { preferredWidth?: number; preferredHeight?: number } {
+): {
+  preferredWidth?: number;
+  preferredHeight?: number;
+  workspacePreferredHeight?: number;
+  workspaceMaxHeight?: number;
+} {
   const positive = (v: unknown) =>
     typeof v === "number" && Number.isFinite(v) && v >= 120 ? Math.round(v) : undefined;
   let w = positive(card.desktopLayout?.width);
@@ -143,6 +201,7 @@ function resolvePreferredCardSize(
   return {
     ...(w ? { preferredWidth: w } : {}),
     ...(h ? { preferredHeight: h } : {}),
+    ...resolveWorkspaceSizeHint(card, plugins),
   };
 }
 

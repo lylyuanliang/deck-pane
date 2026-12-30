@@ -452,6 +452,12 @@ export type CardDragMode = "header" | "body" | "handle";
 export type CardDrawerBehavior = "card" | "compact" | "desktopOnly";
 export type CardAppearanceVariant = "auto" | "standard" | "compact";
 
+/** 卡片在沙箱工作区中的可选推荐高度提示（不影响经典桌面 desktopLayout） */
+export interface WorkspaceSizeHint {
+  preferredHeight?: number;
+  maxHeight?: number;
+}
+
 export interface CardTypeContribution {
   /** 唯一卡片：同一 typeId 只允许存在一张，已添加时画廊置灰 */
   unique?: boolean;
@@ -473,6 +479,8 @@ export interface CardTypeContribution {
   busContract?: CardBusContract;
   /** 可选：云同步能力声明（缺省时按可勾选、默认不勾选处理） */
   sync?: CardSyncSpec;
+  /** 可选：沙箱工作区推荐高度提示 */
+  workspaceSize?: WorkspaceSizeHint;
   typeId: string;
   title: string;
   description?: string;
