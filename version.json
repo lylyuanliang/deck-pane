@@ -1,27 +1,12 @@
 {
   "name": "Deck Pane",
-  "version": "2.5.0",
-  "tag": "v2.5.0",
+  "version": "2.6.0",
+  "tag": "v2.6.0",
   "notes": [
-    "沙箱工作区布局与真实卡片槽位合成：支持主题插件挂载独立沙箱工作区并按 pluginId/layoutId 隔离保存配置；新增受控权限 workspace.write 与 replaces 白名单取代机制（仅限 desktop-organizer）；宿主以原生 React 槽位合成真实卡片并保留隐私锁与 vault 门控，支持滚轮跨 iframe 链式透传、浮层遮挡镂空、滚动快路径定位与非输入区 Ctrl+F 搜索事件转发",
-    "桌面整理智能自动归类引擎：升级原生 OrganizerLayout 支持按类型与关键词规则自动归类（最多 24 条）、下载碎片与危险脚本过滤、自动归类路径追踪与重命名迁移，并新增自由分区「自动规则」配置面板；经典整理卡与沙箱工作区共享同一套整理数据契约",
-    "工作区右键菜单、Windows 设置与布局历史增强：新增 Windows 显示设置与 Windows 个性化白名单命令及右键菜单分组；布局历史记录新增非 builtin.* 自定义工作区通用配置快照与摘要预览（含跨窗口恢复重载与旧快照兼容提示），避免误绘底层桌面网格",
-    "设置中心与稳定性修复：拆分提醒规则与清理面板并支持胶囊预览；修复随笔与插件卡片宿主测试状态泄漏及槽位贴边折叠异常；提升图标缓存 data URL 内联安全传输与主题令牌切换残留清理"
+    "本机全局搜索与授权：支持自动选择 Everything、Windows Search 与指定目录三种本机文件名检索引擎，并按工作区插件独立开关访问权限（默认关闭保护隐私）；升级沙箱 Ctrl+F 搜索实时同步",
+    "工作区自适应高度互补增强：新增内置卡片 ResizeObserver 实时自然高度测量（useWorkspaceSlotFit），同时支持插件可选声明 workspaceSize（preferredHeight / maxHeight）为沙箱与隐私卡提供舒适高度与上限；修复省略 rendering 的默认沙箱卡被误测导致高度塌缩",
+    "主题化右键级联二级菜单与「新建」功能：DeckContextMenuHost 新增通用 children 二级菜单与内联输入表单，复用宿主 ShellNew 模板清单在桌面原子新建文件夹/文档/自定义文件，并同步加入当前工作区",
+    "插件市场下载热度与稳定性修复：兼容解析索引可选 downloads 字段，卡片与详情页展示 npm 近 30 天/近 7 天下载热度参考并支持按热度排序；修复更新无关插件误触发工作区重载的 onLoad 竞态，并实时向沙箱工作区透传 singleClickOpen 设置"
   ],
-  "artifacts": [
-    {
-      "name": "DeckPane-v2.5.0-windows-x64-portable.zip",
-      "platform": "Windows x64 绿色便携版（解压即用）",
-      "sha256": "aaf03935c27ac134ca924929f8f9b12966290727772675f04f3d696cd72f21c8",
-      "size": 8129523,
-      "sizeText": "7.75 MiB"
-    },
-    {
-      "name": "DeckPane-v2.5.0-windows-x64-setup.exe",
-      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
-      "sha256": "725e7322a23f303972851ea8c7008f691114c8c682ac81fbf2298bb11c4406cd",
-      "size": 6763245,
-      "sizeText": "6.45 MiB"
-    }
-  ]
+  "artifacts": []
 }
