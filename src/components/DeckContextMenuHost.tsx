@@ -66,9 +66,12 @@ import {
   validateLocalFileName,
 } from "../shared/nativeContextMenu";
 import type {
+  ContextMenuInputPrompt,
   CustomContextMenuAction,
   DeckContextMenuRequest,
 } from "../shared/nativeContextMenu";
+import { DeckContextInputForm } from "./DeckContextInputForm";
+import { DeckContextSubmenu } from "./DeckContextSubmenu";
 
 interface MenuCommandDescriptor {
   id: string;
@@ -79,6 +82,7 @@ interface MenuCommandDescriptor {
   kind: "quick" | "item";
   icon: ReactNode;
   trailing?: ReactNode;
+  children?: CustomContextMenuAction[];
   onTrigger: () => void | Promise<void>;
 }
 
@@ -123,8 +127,14 @@ function renderCustomActionIcon(
       return <FilePlus className="w-3.5 h-3.5 text-[var(--td-accent)]" />;
     case "file-text":
       return <FileText className="w-3.5 h-3.5" />;
+    case "doc":
+      return <FileText className="w-3.5 h-3.5 text-sky-500" />;
+    case "sheet":
+      return <FileText className="w-3.5 h-3.5 text-emerald-500" />;
+    case "slide":
+      return <FileText className="w-3.5 h-3.5 text-orange-500" />;
     case "archive":
-      return <FileArchive className="w-3.5 h-3.5" />;
+      return <FileArchive className="w-3.5 h-3.5 text-amber-500" />;
     case "refresh":
       return <RefreshCw className="w-3.5 h-3.5" />;
     case "folder-open":
@@ -167,14 +177,39 @@ export function DeckContextMenuHost() {
     error: string | null;
     submitting: boolean;
   } | null>(null);
+  const [promptState, setPromptState] = useState<ContextMenuInputPrompt | null>(
+    null,
+  );
+  const [submenuState, setSubmenuState] = useState<{
+    actionId: string;
+    rect: DOMRect;
+    actions: CustomContextMenuAction[];
+    activeIndex: number;
+  } | null>(null);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const submenuCloseTimerRef = useRef<number | null>(null);
   // 每次打开新菜单或关闭菜单时递增，隔离异步重命名 IPC 与后续菜单会话
   const requestTokenRef = useRef(0);
   const requestRef = useRef<DeckContextMenuRequest | null>(null);
+
+  const clearSubmenuTimer = useCallback(() => {
+    if (submenuCloseTimerRef.current !== null) {
+      window.clearTimeout(submenuCloseTimerRef.current);
+      submenuCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleCloseSubmenu = useCallback(() => {
+    clearSubmenuTimer();
+    submenuCloseTimerRef.current = window.setTimeout(() => {
+      submenuCloseTimerRef.current = null;
+      setSubmenuState(null);
+    }, 120);
+  }, [clearSubmenuTimer]);
 
   const showToast = useCallback((message: string, isError = false) => {
     if (toastTimerRef.current !== null) {
@@ -188,26 +223,32 @@ export function DeckContextMenuHost() {
   }, []);
 
   const closeMenu = useCallback((notifyDismiss = true) => {
+    clearSubmenuTimer();
     requestTokenRef.current += 1;
     const prev = requestRef.current;
     requestRef.current = null;
     setRequest(null);
     setActiveIndex(-1);
     setRenameMode(null);
+    setPromptState(null);
+    setSubmenuState(null);
     setDeckContextMenuOpenState(false);
     if (notifyDismiss && prev?.kind === "custom") {
       prev.onDismiss?.();
     }
-  }, []);
+  }, [clearSubmenuTimer]);
 
   useEffect(() => {
     const unregister = registerContextMenuHost((nextReq) => {
+      clearSubmenuTimer();
       requestTokenRef.current += 1;
       const prev = requestRef.current;
       requestRef.current = nextReq;
       setRequest(nextReq);
       setActiveIndex(-1);
       setRenameMode(null);
+      setPromptState(null);
+      setSubmenuState(null);
       setDeckContextMenuOpenState(Boolean(nextReq));
       if (prev?.kind === "custom" && prev !== nextReq) {
         prev.onDismiss?.();
@@ -215,6 +256,7 @@ export function DeckContextMenuHost() {
     });
     return () => {
       unregister();
+      clearSubmenuTimer();
       const prev = requestRef.current;
       requestRef.current = null;
       if (prev?.kind === "custom") {
@@ -224,7 +266,7 @@ export function DeckContextMenuHost() {
         window.clearTimeout(toastTimerRef.current);
       }
     };
-  }, []);
+  }, [clearSubmenuTimer]);
 
   /** 进入就地重命名态，智能拆分保护后缀并预选文件名主体 */
   const enterRenameMode = useCallback(
@@ -356,6 +398,59 @@ export function DeckContextMenuHost() {
     [closeMenu, showToast],
   );
 
+  const triggerCustomAction = useCallback(
+    async (action: CustomContextMenuAction) => {
+      if (action.children && action.children.length > 0) {
+        return;
+      }
+      if (action.inputPrompt) {
+        clearSubmenuTimer();
+        setSubmenuState(null);
+        setPromptState(action.inputPrompt);
+        return;
+      }
+      // 选中菜单项关闭时不触发 onDismiss，避免与 action.onSelect 产生结算竞态
+      closeMenu(false);
+      try {
+        const result = await action.onSelect?.();
+        const feedback =
+          typeof result === "string" && result.trim()
+            ? result
+            : action.feedbackText;
+        if (feedback) {
+          showToast(feedback);
+        }
+      } catch (err) {
+        showToast(extractErrorMessage(err, "执行操作失败"), true);
+      }
+    },
+    [clearSubmenuTimer, closeMenu, showToast],
+  );
+
+  const openSubmenuForItem = useCallback(
+    (cmd: MenuCommandDescriptor, element?: HTMLElement | null) => {
+      if (!cmd.children || cmd.children.length === 0) {
+        return;
+      }
+      clearSubmenuTimer();
+      const target =
+        element ??
+        menuRef.current?.querySelector<HTMLElement>(
+          `[data-testid="ctx-item-${cmd.id}"]`,
+        );
+      if (!target) {
+        return;
+      }
+      setSubmenuState({
+        actionId: cmd.id,
+        rect: target.getBoundingClientRect(),
+        actions: cmd.children,
+        activeIndex: -1,
+      });
+    },
+    [clearSubmenuTimer],
+  );
+
   const { headerMeta, quickCommands, mainSections } = useMemo(() => {
     if (!request) {
       return {
@@ -401,18 +496,12 @@ export function DeckContextMenuHost() {
           primary: action.primary,
           kind: "item",
           icon: renderCustomActionIcon(action.icon),
-          onTrigger: async () => {
-            // 选中菜单项关闭时不触发 onDismiss，避免与 action.onSelect 产生结算竞态
-            closeMenu(false);
-            try {
-              await action.onSelect();
-              if (action.feedbackText) {
-                showToast(action.feedbackText);
-              }
-            } catch (err) {
-              showToast(extractErrorMessage(err, "执行操作失败"), true);
-            }
-          },
+          children: action.children,
+          trailing:
+            action.children && action.children.length > 0 ? (
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--td-text-muted)] opacity-80" />
+            ) : undefined,
+          onTrigger: () => triggerCustomAction(action),
         }),
       );
 
@@ -666,6 +755,7 @@ export function DeckContextMenuHost() {
     runLocalAction,
     runMoreSystemOptions,
     showToast,
+    triggerCustomAction,
   ]);
 
   const allCommands = useMemo(
@@ -714,6 +804,58 @@ export function DeckContextMenuHost() {
         return;
       }
 
+      if (promptState) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          setPromptState(null);
+        }
+        return;
+      }
+
+      if (submenuState) {
+        const subCount = submenuState.actions.length;
+        if (event.key === "Escape" || event.key === "ArrowLeft") {
+          event.preventDefault();
+          event.stopPropagation();
+          clearSubmenuTimer();
+          setSubmenuState(null);
+          return;
+        }
+        if (event.key === "ArrowDown" && subCount > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          setSubmenuState((prev) =>
+            prev
+              ? { ...prev, activeIndex: prev.activeIndex < 0 ? 0 : (prev.activeIndex + 1) % subCount }
+              : null,
+          );
+          return;
+        }
+        if (event.key === "ArrowUp" && subCount > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          setSubmenuState((prev) =>
+            prev
+              ? { ...prev, activeIndex: prev.activeIndex <= 0 ? subCount - 1 : prev.activeIndex - 1 }
+              : null,
+          );
+          return;
+        }
+        if ((event.key === "Enter" || event.key === " ") && subCount > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          const target =
+            submenuState.actions[
+              submenuState.activeIndex >= 0 ? submenuState.activeIndex : 0
+            ];
+          if (target) {
+            void triggerCustomAction(target);
+          }
+          return;
+        }
+      }
+
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -745,6 +887,17 @@ export function DeckContextMenuHost() {
       const count = allCommands.length;
       if (count === 0) {
         return;
+      }
+
+      if (event.key === "ArrowRight") {
+        const currentCmd = activeIndex >= 0 ? allCommands[activeIndex] : undefined;
+        if (currentCmd?.children && currentCmd.children.length > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          openSubmenuForItem(currentCmd);
+          setSubmenuState((prev) => (prev ? { ...prev, activeIndex: 0 } : null));
+          return;
+        }
       }
 
       if (event.key === "ArrowDown" || event.key === "ArrowRight") {
@@ -781,7 +934,10 @@ export function DeckContextMenuHost() {
         const fallbackIdx = quickCommands.length > 0 ? quickCommands.length : 0;
         const target =
           allCommands[activeIndex >= 0 ? activeIndex : fallbackIdx];
-        if (target) {
+        if (target?.children && target.children.length > 0) {
+          openSubmenuForItem(target);
+          setSubmenuState((prev) => (prev ? { ...prev, activeIndex: 0 } : null));
+        } else if (target) {
           void target.onTrigger();
         }
       }
@@ -802,12 +958,17 @@ export function DeckContextMenuHost() {
   }, [
     activeIndex,
     allCommands,
+    clearSubmenuTimer,
     closeMenu,
     enterRenameMode,
+    openSubmenuForItem,
+    promptState,
     quickCommands.length,
     renameMode,
     request,
     runLocalAction,
+    submenuState,
+    triggerCustomAction,
   ]);
 
   const handleBackdropContextMenu = (
@@ -902,7 +1063,18 @@ export function DeckContextMenuHost() {
               </span>
             </div>
 
-            {renameMode && request.kind === "local-path" ? (
+            {promptState ? (
+              <DeckContextInputForm
+                prompt={promptState}
+                onCancel={() => setPromptState(null)}
+                onSuccess={(feedback) => {
+                  closeMenu(false);
+                  if (feedback) {
+                    showToast(feedback);
+                  }
+                }}
+              />
+            ) : renameMode && request.kind === "local-path" ? (
               <>
                 <div className="td-context-menu-divider" />
                 <form
@@ -1007,16 +1179,40 @@ export function DeckContextMenuHost() {
                     <div className="space-y-1 py-0.5">
                       {section.map((cmd) => {
                         const idx = commandCursor++;
-                        const isActive = activeIndex === idx;
+                        const hasSubmenu = Boolean(cmd.children && cmd.children.length > 0);
+                        const isActive =
+                          activeIndex === idx || submenuState?.actionId === cmd.id;
                         return (
                           <button
                             key={cmd.id}
                             type="button"
                             role="menuitem"
+                            aria-haspopup={hasSubmenu ? "menu" : undefined}
+                            aria-expanded={
+                              hasSubmenu ? submenuState?.actionId === cmd.id : undefined
+                            }
                             data-testid={`ctx-item-${cmd.id}`}
                             data-active={isActive ? "true" : "false"}
-                            onMouseEnter={() => setActiveIndex(idx)}
-                            onClick={() => void cmd.onTrigger()}
+                            onMouseEnter={(event) => {
+                              setActiveIndex(idx);
+                              if (hasSubmenu) {
+                                openSubmenuForItem(cmd, event.currentTarget);
+                              } else {
+                                scheduleCloseSubmenu();
+                              }
+                            }}
+                            onMouseLeave={() => {
+                              if (hasSubmenu) {
+                                scheduleCloseSubmenu();
+                              }
+                            }}
+                            onClick={(event) => {
+                              if (hasSubmenu) {
+                                openSubmenuForItem(cmd, event.currentTarget);
+                              } else {
+                                void cmd.onTrigger();
+                              }
+                            }}
                             className={`td-context-menu-item w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl text-left text-xs cursor-pointer ${
                               cmd.danger ? "td-context-menu-danger" : ""
                             } ${cmd.primary ? "font-semibold" : "font-normal"}`}
@@ -1042,6 +1238,22 @@ export function DeckContextMenuHost() {
               </>
             )}
           </div>
+          {submenuState && !promptState && !renameMode && (
+            <DeckContextSubmenu
+              parentRect={submenuState.rect}
+              actions={submenuState.actions}
+              activeIndex={submenuState.activeIndex}
+              renderIcon={renderCustomActionIcon}
+              onHoverItem={(idx) =>
+                setSubmenuState((prev) =>
+                  prev ? { ...prev, activeIndex: idx } : null,
+                )
+              }
+              onTriggerAction={triggerCustomAction}
+              onMouseEnterMenu={clearSubmenuTimer}
+              onMouseLeaveMenu={scheduleCloseSubmenu}
+            />
+          )}
         </div>
       )}
 

@@ -24,6 +24,16 @@ const NON_TEXT_INPUT_TYPES = new Set([
 /** 支持「以管理员身份运行」的可执行/脚本扩展名（与后端保持一致） */
 const RUN_AS_ADMIN_EXTS = new Set(["exe", "bat", "cmd", "ps1", "msi", "lnk"]);
 
+export interface ContextMenuInputPrompt {
+  title: string;
+  placeholder?: string;
+  submitLabel?: string;
+  initialValue?: string;
+  validate?: (value: string) => string | null;
+  /** 返回字符串时作为底部 Toast 反馈文案 */
+  onSubmit: (value: string) => string | void | Promise<string | void>;
+}
+
 export interface CustomContextMenuAction {
   id: string;
   label: string;
@@ -38,6 +48,9 @@ export interface CustomContextMenuAction {
     | "folder-plus"
     | "file-plus"
     | "file-text"
+    | "doc"
+    | "sheet"
+    | "slide"
     | "archive"
     | "refresh"
     | "folder-open"
@@ -52,7 +65,12 @@ export interface CustomContextMenuAction {
   group?: string;
   danger?: boolean;
   primary?: boolean;
-  onSelect: () => void | Promise<void>;
+  /** 可选二级子菜单项（悬浮或按方向右键自动展开） */
+  children?: CustomContextMenuAction[];
+  /** 可选内联输入表单（点击后在菜单内切换为命名表单） */
+  inputPrompt?: ContextMenuInputPrompt;
+  /** 返回字符串时可覆盖默认反馈文案 */
+  onSelect?: () => string | void | Promise<string | void>;
   feedbackText?: string;
 }
 
