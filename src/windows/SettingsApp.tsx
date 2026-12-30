@@ -28,6 +28,7 @@ import { IngressGatewaySection } from "../components/IngressGatewaySection";
 import { BusBadge } from "../components/BusBadge";
 import { AboutSettingsPanel } from "../components/AboutSettingsPanel";
 import { AiSettingsPanel } from "../components/AiSettingsPanel";
+import { SearchSettingsPanel } from "../components/SearchSettingsPanel";
 import { StorageSettingsPanel } from "../components/StorageSettingsPanel";
 import { SyncSettingsPanel } from "../components/SyncSettingsPanel";
 import { isBusSupportedCard, useBusTypeIds } from "../shared/cardBus";
@@ -1727,6 +1728,7 @@ export function SettingsApp({
           </>
         )}
 
+        {activeTab === "search" && <SearchSettingsPanel plugins={plugins} activePluginId={activeSandboxLayout?.pluginId} />}
         {activeTab === "ai" && <AiSettingsPanel />}
 
         {activeTab === "system" && (

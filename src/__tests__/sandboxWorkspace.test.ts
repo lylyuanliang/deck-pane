@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setEngine, setSearchAccess } from "../shared/workspaceFileSearch";
+import { invoke } from "@tauri-apps/api/core";
 import {
-  launchTool, listDesktopShortcuts, openFolderOrTerminal, openWindowsSettingsPage, readWorkspaceLayoutConfig,
+  launchTool, listDesktopShortcuts, openFolderOrTerminal, openSettingsWindow, openWindowsSettingsPage, readWorkspaceLayoutConfig,
   resolveShortcutIconSrc, saveWorkspaceLayoutConfig,
   type LoadedPlugin, type LoadedTheme,
 } from "../shared/ipc";
@@ -13,10 +15,12 @@ import { resolveActiveTheme, resolveAvailableThemes } from "../shared/themeEngin
 import type { CardInstance, WorkspaceLayoutContribution } from "../shared/types";
 
 // 只替换系统调用，权限分发、入口校验、主题解析和存储队列均走宿主实现。
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../shared/ipc", () => ({
   launchTool: vi.fn(),
   listDesktopShortcuts: vi.fn(),
   openFolderOrTerminal: vi.fn(),
+  openSettingsWindow: vi.fn(),
   openWindowsSettingsPage: vi.fn(),
   readWorkspaceLayoutConfig: vi.fn(),
   resolveShortcutIconSrc: vi.fn(),
@@ -243,6 +247,36 @@ describe("工作区宿主桥", () => {
     expect(failed.error).toBeDefined();
     expect(failed.result).toBeUndefined();
     expect(launchTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("搜索只能提交关键词，沙箱无法操作宿主的授权或目录", async () => {
+    const params = { target: "workspace.files.query", query: "画板" };
+    const denied = await bridge();
+    expect((await denied.rpc("fs.read", params)).error).toContain("未授权");
+    const { rpc } = await bridge(["fs.read"]);
+    for (const target of ["workspace.files.pick", "workspace.files.clear", "workspace.engines.access", "workspace.engines.search"]) {
+      expect((await rpc("fs.read", { target, enabled: true })).error).toBeDefined();
+    }
+    expect((await rpc("fs.read", params)).result).toMatchObject({ items: [] });
+    expect(invoke).not.toHaveBeenCalled();
+    try {
+      setEngine("windows");
+      setSearchAccess(layout.pluginId, true);
+      vi.mocked(invoke).mockResolvedValueOnce([{ path: "D:\\示例\\画板.lnk", folder: false }]);
+      expect((await rpc("fs.read", params)).result).toMatchObject({ items: [{ name: "画板.lnk" }] });
+      expect(invoke).toHaveBeenCalledWith("query_workspace_engine", { engine: "windows", query: "画板" });
+    } finally {
+      setSearchAccess(layout.pluginId, false);
+      localStorage.removeItem("td.search.engine.v1");
+    }
+  });
+
+  it("工作区允许直达本机搜索，其他参数仍走默认设置入口", async () => {
+    const { rpc } = await bridge(["workspace.write"]);
+    await rpc("workspace.action", { action: "openSettings", page: "search" });
+    expect(openSettingsWindow).toHaveBeenLastCalledWith("search");
+    await rpc("workspace.action", { action: "openSettings", page: "other" });
+    expect(openSettingsWindow).toHaveBeenLastCalledWith();
   });
 
   it("桌面快捷方式需单独授权，且只响应支持的读取目标", async () => {

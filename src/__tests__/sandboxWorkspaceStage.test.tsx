@@ -211,6 +211,58 @@ describe("沙箱工作区桌面接线", () => {
     expect(cardSection!.className).not.toContain("fixed");
   });
 
+  it("仅在显式请求时回传可见内容高度，支持收缩、限高和放大时退出测量", async () => {
+    const props = input();
+    const original = { xPct: 0, yPct: 0, width: 304, height: 486 };
+    props.cards[0].desktopLayout = { ...original };
+    const callbacks = new Map<Element, ResizeObserverCallback>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(el: Element) { callbacks.set(el, this.callback); }
+      unobserve(el: Element) { callbacks.delete(el); }
+      disconnect() {
+        for (const [el, fn] of callbacks) if (fn === this.callback) callbacks.delete(el);
+      }
+    });
+    const { container, unmount } = render(<SandboxWorkspaceStage {...props} />);
+    try {
+      const frame = await screen.findByTitle<HTMLIFrameElement>("主题工作区");
+      const sent = vi.spyOn(frame.contentWindow!, "postMessage");
+      const publish = (extra: Record<string, unknown>) => act(() => {
+        window.dispatchEvent(new MessageEvent("message", {
+          origin: "null", source: frame.contentWindow,
+          data: {
+            type: "td-rpc-request", reqId: "fit", pluginId: "test.layout", method: "workspace.setSlots",
+            params: { slots: [{ cardId:"card", x:0, y:0, width:480, height:320, frameless:true, ...extra }] },
+          },
+        }));
+      });
+      publish({});
+      const shell = await waitFor(() => {
+        const el = container.querySelector<HTMLElement>('[data-td-preview="true"]');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(shell.dataset.workspaceFit).toBeUndefined();
+      publish({ fitMaxHeight: 450 });
+      await waitFor(() => expect(shell.dataset.workspaceFit).toBe("true"));
+      const notify = callbacks.get(shell)!;
+      for (const blockSize of [121.2, 121.2, 620, 165]) {
+        notify([{ target:shell, borderBoxSize:[{ blockSize }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      }
+      const messages = sent.mock.calls.map(([data]) => data).filter(m => m.event === "workspace.slotHeight");
+      expect(messages.map(m => m.payload.height)).toEqual([122, 450, 165]);
+      expect(messages[0].payload).toEqual({ cardId:"card", width:480, height:122, frameless:true, fitMaxHeight:450 });
+      publish({ fitMaxHeight:450, expanded:true });
+      await waitFor(() => expect(shell.dataset.workspaceFit).toBeUndefined());
+      expect(callbacks.has(shell)).toBe(false);
+      expect(props.cards[0].desktopLayout).toEqual(original);
+    } finally {
+      unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("放大/还原按钮并入 CardShell 单行标题栏，点击后向沙箱发送 workspace.toggleExpandCard", async () => {
     const props = input();
     props.cards = [{

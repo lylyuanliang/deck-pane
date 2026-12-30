@@ -9,6 +9,7 @@ import { readOrganizerLayout, type OrganizerLayout } from "./organizerLayout";
 import { PluginBridgeHost } from "./pluginBridge";
 import type { CardInstance } from "./types";
 import { resolveWorkspaceLaunch, validWorkspacePath } from "./workspaceEntries";
+import { createWorkspaceFileSearch, migrateSearchMode } from "./workspaceFileSearch";
 
 export interface SandboxLayout {
   key: string;
@@ -51,6 +52,8 @@ export interface WorkspaceCardSlot {
   expanded?: boolean;
   /** 由工作区外层容器（如展开态 .sheet）统一承载玻璃底与边框时设为 true，避免割裂或双层边框 */
   frameless?: boolean;
+  /** 可选的内容自适应高度上限，仅适用于未放大的工作区槽位。 */
+  fitMaxHeight?: number;
   /** 可选序号徽标（如 "05"），用于与工作区标题前的序号风格对齐 */
   ordinal?: string;
 }
@@ -229,6 +232,10 @@ export function sanitizeWorkspaceSlots(
     }
     if (rec.frameless === true) {
       slot.frameless = true;
+    }
+    if (!slot.expanded && typeof rec.fitMaxHeight === "number" &&
+        Number.isFinite(rec.fitMaxHeight) && rec.fitMaxHeight >= 40 && maxH >= 40) {
+      slot.fitMaxHeight = Math.floor(Math.min(maxH, rec.fitMaxHeight));
     }
     if (typeof rec.ordinal === "string" && /^\d{1,3}$/.test(rec.ordinal.trim())) {
       slot.ordinal = rec.ordinal.trim();
@@ -417,6 +424,8 @@ export function createWorkspaceBridge(
   callbacks: WorkspaceHostCallbacks = {},
   getViewport: () => { width: number; height: number } = () => ({ width: 1280, height: 720 }),
 ) {
+  migrateSearchMode(layout.pluginId, store.get());
+  const fileSearch = createWorkspaceFileSearch(layout.pluginId);
   return new PluginBridgeHost(layout.pluginId, layout.permissions, {
     storageGet: async ({ key }) => {
       const data = store.get();
@@ -453,7 +462,8 @@ export function createWorkspaceBridge(
         return { ok: true };
       }
       if (action === "openSettings") {
-        await openSettingsWindow();
+        if (params.page === "search") await openSettingsWindow("search");
+        else await openSettingsWindow();
         return { ok: true };
       }
       if (action === "openWindowsSettings") {
@@ -498,8 +508,8 @@ export function createWorkspaceBridge(
       }
       throw new Error("不支持的工作区操作");
     },
-    fsRead: async ({ target }) => {
-      if (target !== "desktop.shortcuts") throw new Error("仅支持桌面快捷方式");
+    fsRead: async params => {
+      if (params.target !== "desktop.shortcuts") return fileSearch(params);
       const list = await listDesktopShortcuts();
       const cache = new Map<string, string>();
       await resolveIconDataUrlsCached(list.map(i => i.iconCacheKey), cache);

@@ -1,10 +1,10 @@
 // 设置中心分组导航与旧版 ?tab= 路由兼容映射
-// 将原有 14 个平铺一级页签整合为 4 组 8 项，职责清晰且兼容所有既有跳转入口
 
 export type SettingsTabId =
   | "general"
   | "appearance"
   | "plugins"
+  | "search"
   | "ai"
   | "reminders"
   | "privacy"
@@ -39,6 +39,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     label: "功能",
     items: [
       { id: "plugins", label: "插件" },
+      { id: "search", label: "本机搜索" },
       { id: "ai", label: "AI 助手" },
       { id: "reminders", label: "提醒" },
     ],
@@ -65,7 +66,7 @@ export interface ResolvedSettingsRoute {
   advancedOpen?: boolean;
 }
 
-/** 将新旧页签 ID 统一解析为新 8 项结构下的目标路由与内部分段 */
+/** 将新旧页签 ID 统一解析为目标路由与内部分段 */
 export function resolveSettingsRoute(
   value: string | null | undefined,
 ): ResolvedSettingsRoute | null {
@@ -81,6 +82,8 @@ export function resolveSettingsRoute(
       return { tab: "appearance", appearanceSection: "layout" };
     case "plugins":
       return { tab: "plugins" };
+    case "search":
+      return { tab: "search" };
     case "ai":
       return { tab: "ai" };
     case "reminders":

@@ -313,9 +313,15 @@
 - 声明 `fs.read` 后，在首次收到上下文时以 `fs.read` 请求 `{ "target": "desktop.shortcuts" }` 读取桌面初始列表。用户桌面和公共桌面根目录发生变化时，宿主向当前工作区发送 `td-host-event`，事件名为 `desktop.shortcutsChanged`。插件应校验 `event.source === parent`、消息类型、`pluginId` 和事件名。
 - 事件的 `payload.shortcuts` 是完整快照，每项仅含 `name`、`path`、`kind` 和可选的 `iconSrc`。`payload.renames` 包含可识别的 `oldPath` 与 `newPath` 配对。空数组表示当前没有条目，缺少 `shortcuts` 则表示需要重新读取。应忽略晚于新快照返回的旧请求，隐藏期间可暂存最新快照并在恢复时更新界面。若系统监听不可用，仍可主动读取。
 - 使用 `storage.get` 和 `storage.set` 读取和更新独立配置。宿主按插件 ID 与布局 ID 隔离，写入 `config/workspace-<摘要>.json`，上限 1 MiB，原子写入并保留最多五份快照。
+- 透明工作区的根页面应声明 `html { color-scheme: light dark; background: transparent; }`。根文档与宿主 iframe 明暗方案不匹配时，WebView2 可能强制使用不透明画布。
+- 在宿主「全局设置 → 功能 → 本机搜索」选择引擎并按工作区插件授权。自动模式优先使用 Everything，其次为 Windows Search，均不可用时查询已选择的目录。工作区须声明 `fs.read`，只能以 `{ "target": "workspace.files.query", "query": "设计 pdf" }` 请求搜索，返回 `{ engineLabel, items, hint }`。空查询无结果，非空查询最多返回 30 项。遇到 `revealOnly` 只能打开所在目录。
+- 声明 `workspace.write` 的工作区可通过 `workspace.action` 发送 `{ "action": "openSettings", "page": "search" }` 打开宿主设置。收到 `workspace.searchChanged` 时应清除旧结果，仅在搜索面板打开时重新查询。插件不能自行授权、选择引擎或指定路径。
+- 本机服务限时见 `src-tauri/src/commands/workspace_search.rs` 及其子模块。Everything 发送限时 500 毫秒，总计 2.2 秒。Windows Search 请求 2 秒查询超时，宿主统一等待上限 2.5 秒，并发最多 4 个任务。插件等待 6 秒，检测缓存 15 秒，无自动重试。服务查询失败仅更新下方提示，下一次自动选择时重新检测，手动选择不会擅自切换。
+- 仅宿主设置窗口可选择、重建和清除目录索引。索引在本次应用运行期间共享，不读文件内容。选择和建索引总限时 120 秒，取消、失败或超时保留已有索引，不自动重试。扫描预算见 `src-tauri/src/commands/workspace_search.rs`，最多 5 万项、6 MiB 路径数据、4 秒，跳过隐藏项、系统项、重解析点以及 `.git`、`node_modules` 和 `target` 子目录。超限或部分目录不可读时设置页标记索引不完整。
 - 通过 `hitRegion.setShapes` 上报工作区内的可点击区域。宿主等待首个有效区域的时限为 10 秒，超时或收到 `td-workspace-error` 后回到原桌面，用户可手动重试。
 - **可选 `replaces` 接管声明**：可在 `workspaceLayouts[]` 中声明 `"replaces": ["desktop-organizer"]`（严禁取代 `vault` 等安全核心卡），生效期间宿主挂起原桌面整理卡并在画廊提示「已由工作区接管」，切回其他主题后自动无损恢复。
 - **方案 A 真实卡片槽位 & 同插件多主题**：沙箱可通过 `workspace.setSlots` 上报槽位矩形，由宿主 React 在对应区域原生渲染真实卡片（确保隐私锁与 `vault` 安全边界不绕过）；通过 `theme.select` 仅可切换**同一插件**声明的主题预设（`layout.key` 不包含 `theme.id`，切配色不重挂载 iframe）。
+- 槽位默认使用上报的固定高度。琥珀在未放大时附加 `fitMaxHeight`（可用高度上限，单位为逻辑像素），请求宿主测量。宿主仅向已获 `workspace.read` 权限的工作区发送 `workspace.slotHeight`，载荷为 `{ cardId, width, height, frameless, fitMaxHeight }`。布局应核对当前视图、宽度和上限后更新占位及槽位，避免回写经典桌面尺寸。隐私卡片、独立沙箱和异形卡片沿用原有尺寸策略。
 - **受控写能力 `workspace.write`**：允许通过 `workspace.action` 执行白名单动作（如 `openGallery`、`updateOrganizer`、`addContainerItem`、`removeContainerItem`、`deleteCard` 确认流）。
 
 ## 4.5 异形卡片（Shaped Cards）与纯声明式微件

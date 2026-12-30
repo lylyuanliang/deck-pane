@@ -894,7 +894,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     cleanup();
   });
 
-  it("渲染 8 个分组侧边栏导航项且不包含双击桌面空白开关，并支持四向边缘切换", async () => {
+  it("渲染分组侧边栏导航项且不包含双击桌面空白开关，并支持四向边缘切换", async () => {
     render(
       <SettingsApp adjacentEdges={["left"]} />,
     );
@@ -902,6 +902,7 @@ describe("SettingsApp 设置与插件管理中心验证", () => {
     expect(await screen.findByRole("button", { name: "常规" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "外观" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "插件" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "本机搜索" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "AI 助手" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "提醒" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "隐私" })).toBeInTheDocument();

@@ -29,6 +29,8 @@ import {
 import { buildWorkspaceEntries, collectWorkspaceEntryIconKeys, validWorkspacePath } from "../shared/workspaceEntries";
 import { CardContent } from "./CardContent";
 import { clearPluginEntryCache } from "./PluginCardHost";
+import { useWorkspaceSlotFit } from "./useWorkspaceSlotFit";
+import { watchSearchSettings } from "../shared/workspaceFileSearch";
 
 interface Props {
   layout: SandboxLayout;
@@ -89,6 +91,14 @@ export function SandboxWorkspaceStage(props: Props) {
   const lastContext = useRef<{ signature: string; state: object } | null>(null);
   const canReadDesktop = layout.permissions.includes("fs.read");
   const canReadWorkspace = layout.permissions.includes("workspace.read");
+  useEffect(() => {
+    if (!canReadDesktop) return;
+    return watchSearchSettings(layout.pluginId, () => {
+      frame.current?.contentWindow?.postMessage({
+        type: "td-host-event", pluginId: layout.pluginId, event: "workspace.searchChanged",
+      }, "*");
+    });
+  }, [layout.pluginId, canReadDesktop]);
   const entries = useMemo(
     () => (canReadWorkspace ? buildWorkspaceEntries(cards) : undefined),
     [cards, canReadWorkspace],
@@ -541,8 +551,7 @@ export function SandboxWorkspaceStage(props: Props) {
     list.sort((a, b) => a.card.id.localeCompare(b.card.id));
     return list;
   }, [visible, slots, cards, plugins]);
-
-
+  useWorkspaceSlotFit(renderedSlots, slotElsRef, frame, layout.pluginId, plugins, canReadWorkspace);
 
   const handleSlotWheel = useCallback((e: ReactWheelEvent<HTMLDivElement>) => {
     if (e.ctrlKey || Math.abs(e.deltaY) < 0.5) return;

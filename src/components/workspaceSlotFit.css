@@ -1,0 +1,10 @@
+/* 只解除申请测量的内嵌卡片的 100% 行内高度。上限由工作区可用空间决定。 */
+[data-workspace-slot-active="true"] [data-td-preview="true"][data-workspace-fit="true"] {
+  height: auto !important;
+  min-height: min(112px, var(--td-slot-fit-limit));
+  max-height: var(--td-slot-fit-limit);
+}
+
+[data-workspace-fit="true"] > .mr-preview-card-body {
+  flex: 1 1 auto;
+}

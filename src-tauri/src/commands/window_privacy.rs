@@ -159,7 +159,7 @@ pub fn ensure_settings_window(app: &AppHandle) -> Result<WebviewWindow, String> 
     ensure_settings_window_with_tab(app, None)
 }
 
-/// 白名单校验设置窗体目标页签（同时兼容新版 8 项与旧版跳转别名），防止注入非法 URL 片段
+/// 白名单校验设置窗体目标页签，兼容旧版跳转别名，防止注入非法 URL 片段
 pub(super) fn sanitize_settings_tab(tab: Option<&str>) -> Option<&'static str> {
     match tab {
         Some("general") => Some("general"),
@@ -169,6 +169,7 @@ pub(super) fn sanitize_settings_tab(tab: Option<&str>) -> Option<&'static str> {
         Some("themes") => Some("themes"),
         Some("layout") => Some("layout"),
         Some("plugins") => Some("plugins"),
+        Some("search") => Some("search"),
         Some("ai") => Some("ai"),
         Some("reminders") => Some("reminders"),
         Some("privacy") => Some("privacy"),

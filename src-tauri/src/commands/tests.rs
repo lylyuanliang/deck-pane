@@ -816,6 +816,7 @@ fn layout_history_roundtrips_and_caps_at_thirty_entries() {
     assert_eq!(arr[0]["id"], "hist-0");
     assert_eq!(arr[29]["id"], "hist-29");
     assert_eq!(sanitize_settings_tab(Some("themes")), Some("themes"));
+    assert_eq!(sanitize_settings_tab(Some("search")), Some("search"));
     assert_eq!(sanitize_settings_tab(Some("../evil")), None);
 
     fs::remove_dir_all(&root).ok();
