@@ -8,5 +8,20 @@
     "置顶态与 Esc 稳定性修复：修复覆盖态置顶偶发未真正置顶及胶囊与窗口状态脱节（核验 HWND_TOPMOST 并重试/回滚、子类复位同步通知前端、串行广播消除并发乱序、CardPeek 触发与回桌面时自愈核验）；支持沙箱工作区转发 exitOverlay 退出覆盖态",
     "内存与加载优化：邮箱/随笔/保险箱改为按需懒加载，插件入口 HTML 缓存增加 LRU 上限"
   ],
-  "artifacts": []
+  "artifacts": [
+    {
+      "name": "DeckPane-v2.6.1-windows-x64-portable.zip",
+      "platform": "Windows x64 绿色便携版（解压即用）",
+      "sha256": "a385eaa31d80282dbb8f072c23b82d61022d5115baa27a48540bd3e7254a7979",
+      "size": 8192315,
+      "sizeText": "7.81 MiB"
+    },
+    {
+      "name": "DeckPane-v2.6.1-windows-x64-setup.exe",
+      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
+      "sha256": "978979f02008286e4c3242ecd816e795077374d1e457a39efca2eecf80103515",
+      "size": 6806424,
+      "sizeText": "6.49 MiB"
+    }
+  ]
 }
