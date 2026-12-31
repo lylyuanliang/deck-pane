@@ -1030,6 +1030,14 @@ pub fn run() {
                     if let Ok(layer) = configure_desktop_window(desktop_hwnd_raw) {
                         overlay_kind = layer.overlay_kind_flag();
                         handles.overlay_kind = Arc::clone(&overlay_kind);
+                        let sync_app = app.handle().clone();
+                        layer.set_overlay_sync_callback(move |_actual| {
+                            // 从异步任务串行广播权威状态，避免在窗口过程回调中重入消息循环
+                            let handle = sync_app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                dual_mode::emit_current_overlay_kind(&handle);
+                            });
+                        });
                         apply_click_through(desktop_hwnd_raw, true);
                         handles.desktop_layer = Some(layer);
                         let wheel_app = app.handle().clone();
@@ -1123,6 +1131,9 @@ pub fn run() {
                             win32::desktop_overlay::DesktopOverlayKind::None,
                             false,
                         );
+                    } else if is_desktop {
+                        // 回到桌面态时若内存仍标记为覆盖态，核验真实 WS_EX_TOPMOST 并自愈失配
+                        let _ = dual_mode::reconcile_overlay_kind_with_win32(&fg_app);
                     }
                     let _ = fg_app.emit("dual-mode:foreground-changed", is_desktop);
                     return;
