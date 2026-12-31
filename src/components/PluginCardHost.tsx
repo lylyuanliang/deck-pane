@@ -63,7 +63,30 @@ import { CardSettingsModal } from "./CardSettingsModal";
 import { DeclarativeCardHost } from "./DeclarativeCardHost";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
 
+const MAX_PLUGIN_ENTRY_CACHE = 10;
 const pluginEntryCache = new Map<string, string>();
+
+/** 读取插件入口缓存并刷新 LRU 顺序。 */
+function readPluginEntryCache(key: string): string | undefined {
+  const hit = pluginEntryCache.get(key);
+  if (hit === undefined) return undefined;
+  pluginEntryCache.delete(key);
+  pluginEntryCache.set(key, hit);
+  return hit;
+}
+
+/** 写入插件入口缓存并按 LRU 上限淘汰最久未用项，防止长期累积占满内存。 */
+function writePluginEntryCache(key: string, html: string): void {
+  if (pluginEntryCache.has(key)) {
+    pluginEntryCache.delete(key);
+  }
+  pluginEntryCache.set(key, html);
+  while (pluginEntryCache.size > MAX_PLUGIN_ENTRY_CACHE) {
+    const oldest = pluginEntryCache.keys().next().value;
+    if (oldest === undefined) break;
+    pluginEntryCache.delete(oldest);
+  }
+}
 
 /** 清空插件入口 HTML 内存缓存（在托盘重载插件或插件更新时调用）。 */
 export function clearPluginEntryCache(): void {
@@ -146,7 +169,7 @@ function PluginSandboxFrame({
 
   const entryCacheKey = plugin && cardType ? `${plugin.manifest.id}\0${cardType.entry}` : "";
   const [entryHtml, setEntryHtml] = useState<string | null>(() =>
-    entryCacheKey ? (pluginEntryCache.get(entryCacheKey) ?? null) : null,
+    entryCacheKey ? (readPluginEntryCache(entryCacheKey) ?? null) : null,
   );
   const [entryError, setEntryError] = useState<string | null>(null);
   const [previewModal, setPreviewModal] = useState<PluginImagePreviewState | null>(null);
@@ -172,7 +195,7 @@ function PluginSandboxFrame({
       return;
     }
 
-    const cached = pluginEntryCache.get(entryCacheKey);
+    const cached = readPluginEntryCache(entryCacheKey);
     if (cached !== undefined) {
       setEntryError(null);
       setEntryHtml(cached);
@@ -184,7 +207,7 @@ function PluginSandboxFrame({
     void readPluginEntry(plugin.manifest.id, cardType.entry)
       .then((html) => {
         if (html) {
-          pluginEntryCache.set(entryCacheKey, html);
+          writePluginEntryCache(entryCacheKey, html);
         }
         if (active) {
           setEntryHtml(html);

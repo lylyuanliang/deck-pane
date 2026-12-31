@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MechanicalReelStage } from "../components/MechanicalReelStage";
@@ -822,7 +822,7 @@ describe("MechanicalReelStage", () => {
     expect(document.body.textContent).toContain("开发工具 & 入口 · 设置");
   });
 
-  it("放大预览内二级弹窗打开期间，失焦/可见性变化/指针离开/方向键都不关闭预览", () => {
+  it("放大预览内二级弹窗打开期间，失焦/可见性变化/指针离开/方向键都不关闭预览", async () => {
     const cards = [
       makeCard("organizer", "桌面整理", "desktop-organizer", []),
       makeCard("todo", "待办清单", "todo-list", []),
@@ -845,9 +845,13 @@ describe("MechanicalReelStage", () => {
     )!;
     expect(preview).toBeTruthy();
 
-    const newNoteButton = preview.querySelector<HTMLButtonElement>(
-      'button[title="新建长篇随笔"]',
-    )!;
+    const newNoteButton = await waitFor(() => {
+      const btn = preview.querySelector<HTMLButtonElement>(
+        'button[title="新建长篇随笔"]',
+      );
+      expect(btn).toBeTruthy();
+      return btn!;
+    });
     fireEvent.click(newNoteButton);
     const noteForm = screen
       .getByText("新建 Markdown 随笔")
