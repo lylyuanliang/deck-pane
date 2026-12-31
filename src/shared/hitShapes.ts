@@ -126,9 +126,72 @@ export function relativeShapesEqual(
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** 将单个相对几何命中图形转换为物理像素 HitShape 与包围矩形 */
+function convertRelativeHitShape(
+  rel: RelativeHitShape,
+  boxLeft: number,
+  boxTop: number,
+  dpr: number,
+  originX: number,
+  originY: number,
+  toPhysicalRect: (l: number, t: number, w: number, h: number) => HitRect,
+): { shape: HitShape; rect: HitRect; nonRect: boolean } {
+  if (rel.kind === "rect") {
+    const r = toPhysicalRect(boxLeft + rel.x, boxTop + rel.y, rel.width, rel.height);
+    return { shape: { kind: "rect", ...r }, rect: r, nonRect: false };
+  }
+  if (rel.kind === "roundedRect") {
+    const r = toPhysicalRect(boxLeft + rel.x, boxTop + rel.y, rel.width, rel.height);
+    return {
+      shape: { kind: "roundedRect", ...r, radius: Math.round(rel.radius * dpr) },
+      rect: r,
+      nonRect: true,
+    };
+  }
+  if (rel.kind === "ellipse") {
+    return {
+      shape: {
+        kind: "ellipse",
+        cx: (boxLeft + rel.cx) * dpr + originX,
+        cy: (boxTop + rel.cy) * dpr + originY,
+        rx: rel.rx * dpr,
+        ry: rel.ry * dpr,
+      },
+      rect: toPhysicalRect(
+        boxLeft + rel.cx - rel.rx,
+        boxTop + rel.cy - rel.ry,
+        rel.rx * 2,
+        rel.ry * 2,
+      ),
+      nonRect: true,
+    };
+  }
+  const points: Array<[number, number]> = rel.points.map(([px, py]) => [
+    (boxLeft + px) * dpr + originX,
+    (boxTop + py) * dpr + originY,
+  ]);
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  return {
+    shape: { kind: "polygon", points },
+    rect: {
+      x: Math.round(minX),
+      y: Math.round(minY),
+      width: Math.max(1, Math.round(maxX - minX)),
+      height: Math.max(1, Math.round(maxY - minY)),
+    },
+    nonRect: true,
+  };
+}
+
 /**
  * 扫描桌面 DOM 中的 `[data-hit-region]` 节点，转换为物理像素 `HitRect[]` 与结构化 `HitShape[]`。
- * 当存在椭圆、圆角矩形或自定义多边形时 `hasNonRectShape = true`。
+ * 当存在椭圆、圆角矩形或自定义多边形时 `hasNonRectShape = true`；
+ * 当有卡片单独上报 `interactiveShapesByCard` 时，额外输出 `interactiveShapes` 供 CardPeek 精准触发/退出。
  */
 export function collectDesktopHitRegions(
   root: HTMLElement,
@@ -139,10 +202,12 @@ export function collectDesktopHitRegions(
     viewportWidth: number;
     viewportHeight: number;
     customShapesByCard?: ReadonlyMap<string, readonly RelativeHitShape[]>;
+    interactiveShapesByCard?: ReadonlyMap<string, readonly RelativeHitShape[]>;
   },
 ): {
   rects: HitRect[];
   shapes: HitShape[];
+  interactiveShapes?: HitShape[];
   hasNonRectShape: boolean;
 } {
   const {
@@ -152,10 +217,13 @@ export function collectDesktopHitRegions(
     viewportWidth,
     viewportHeight,
     customShapesByCard,
+    interactiveShapesByCard,
   } = options;
   const nodes = root.querySelectorAll<HTMLElement>("[data-hit-region]");
   const rects: HitRect[] = [];
   const shapes: HitShape[] = [];
+  const interactiveList: HitShape[] = [];
+  let hasCustomInteractive = false;
   let hasNonRectShape = false;
 
   const toPhysicalRect = (
@@ -200,7 +268,9 @@ export function collectDesktopHitRegions(
         const rx = (w / 2) * dpr;
         const ry = (h / 2) * dpr;
         if (rx > 0 && ry > 0) {
-          shapes.push({ kind: "ellipse", cx, cy, rx, ry });
+          const ellipseShape: HitShape = { kind: "ellipse", cx, cy, rx, ry };
+          shapes.push(ellipseShape);
+          interactiveList.push(ellipseShape);
           rects.push(toPhysicalRect(left, top, clipW, clipH));
           hasNonRectShape = true;
         }
@@ -209,67 +279,50 @@ export function collectDesktopHitRegions(
 
       if (nodeShape === "custom") {
         const customShapes = customShapesByCard?.get(cardId);
+        const customInteractive = interactiveShapesByCard?.get(cardId);
         if (customShapes && customShapes.length > 0) {
           for (const rel of customShapes) {
-            if (rel.kind === "rect") {
-              const r = toPhysicalRect(
-                box.left + rel.x,
-                box.top + rel.y,
-                rel.width,
-                rel.height,
-              );
-              shapes.push({ kind: "rect", ...r });
-              rects.push(r);
-            } else if (rel.kind === "roundedRect") {
-              const r = toPhysicalRect(
-                box.left + rel.x,
-                box.top + rel.y,
-                rel.width,
-                rel.height,
-              );
-              shapes.push({
-                kind: "roundedRect",
-                ...r,
-                radius: Math.round(rel.radius * dpr),
-              });
-              rects.push(r);
+            const converted = convertRelativeHitShape(
+              rel,
+              box.left,
+              box.top,
+              dpr,
+              originX,
+              originY,
+              toPhysicalRect,
+            );
+            shapes.push(converted.shape);
+            rects.push(converted.rect);
+            if (converted.nonRect) {
               hasNonRectShape = true;
-            } else if (rel.kind === "ellipse") {
-              shapes.push({
-                kind: "ellipse",
-                cx: (box.left + rel.cx) * dpr + originX,
-                cy: (box.top + rel.cy) * dpr + originY,
-                rx: rel.rx * dpr,
-                ry: rel.ry * dpr,
-              });
-              rects.push(
-                toPhysicalRect(
-                  box.left + rel.cx - rel.rx,
-                  box.top + rel.cy - rel.ry,
-                  rel.rx * 2,
-                  rel.ry * 2,
-                ),
+            }
+          }
+          if (customInteractive !== undefined) {
+            hasCustomInteractive = true;
+            for (const rel of customInteractive) {
+              const converted = convertRelativeHitShape(
+                rel,
+                box.left,
+                box.top,
+                dpr,
+                originX,
+                originY,
+                toPhysicalRect,
               );
-              hasNonRectShape = true;
-            } else if (rel.kind === "polygon") {
-              const points: Array<[number, number]> = rel.points.map(([px, py]) => [
-                (box.left + px) * dpr + originX,
-                (box.top + py) * dpr + originY,
-              ]);
-              shapes.push({ kind: "polygon", points });
-              const xs = points.map((p) => p[0]);
-              const ys = points.map((p) => p[1]);
-              const minX = Math.min(...xs);
-              const maxX = Math.max(...xs);
-              const minY = Math.min(...ys);
-              const maxY = Math.max(...ys);
-              rects.push({
-                x: Math.round(minX),
-                y: Math.round(minY),
-                width: Math.max(1, Math.round(maxX - minX)),
-                height: Math.max(1, Math.round(maxY - minY)),
-              });
-              hasNonRectShape = true;
+              interactiveList.push(converted.shape);
+            }
+          } else {
+            for (const rel of customShapes) {
+              const converted = convertRelativeHitShape(
+                rel,
+                box.left,
+                box.top,
+                dpr,
+                originX,
+                originY,
+                toPhysicalRect,
+              );
+              interactiveList.push(converted.shape);
             }
           }
           // 若自定义上报全由 sub-rects 组成，同样需要调用 HitShapes 以替换包围矩形
@@ -285,14 +338,18 @@ export function collectDesktopHitRegions(
           Math.min(SHAPED_SAFETY_ANCHOR_PX, clipW),
           Math.min(SHAPED_SAFETY_ANCHOR_PX, clipH),
         );
-        shapes.push({ kind: "rect", ...anchor });
+        const anchorShape: HitShape = { kind: "rect", ...anchor };
+        shapes.push(anchorShape);
+        interactiveList.push(anchorShape);
         rects.push(anchor);
         hasNonRectShape = true;
         return;
       }
 
       const rect = toPhysicalRect(left, top, clipW, clipH);
-      shapes.push({ kind: "rect", ...rect });
+      const rectShape: HitShape = { kind: "rect", ...rect };
+      shapes.push(rectShape);
+      interactiveList.push(rectShape);
       rects.push(rect);
       return;
     }
@@ -301,22 +358,28 @@ export function collectDesktopHitRegions(
     if (nodeShape === "circle" || nodeShape === "ellipse") {
       const w = box.width > 0 ? box.width : right - left;
       const h = box.height > 0 ? box.height : bottom - top;
-      shapes.push({
+      const ellipseShape: HitShape = {
         kind: "ellipse",
         cx: (box.left + w / 2) * dpr + originX,
         cy: (box.top + h / 2) * dpr + originY,
         rx: (w / 2) * dpr,
         ry: (h / 2) * dpr,
-      });
+      };
+      shapes.push(ellipseShape);
+      interactiveList.push(ellipseShape);
       rects.push(toPhysicalRect(left, top, right - left, bottom - top));
       hasNonRectShape = true;
       return;
     }
 
     const rect = toPhysicalRect(left, top, right - left, bottom - top);
-    shapes.push({ kind: "rect", ...rect });
+    const rectShape: HitShape = { kind: "rect", ...rect };
+    shapes.push(rectShape);
+    interactiveList.push(rectShape);
     rects.push(rect);
   });
 
-  return { rects, shapes, hasNonRectShape };
+  return hasCustomInteractive
+    ? { rects, shapes, interactiveShapes: interactiveList, hasNonRectShape }
+    : { rects, shapes, hasNonRectShape };
 }

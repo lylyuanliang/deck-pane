@@ -289,7 +289,7 @@ describe("工作区宿主桥", () => {
     const shortcut = { name: "画板", path: "D:\\画板.lnk", kind: "file" };
     vi.mocked(listDesktopShortcuts).mockResolvedValue([{ ...shortcut, scope: "user", modifiedAtMs: 1 }]);
     vi.mocked(resolveShortcutIconSrc).mockReturnValue("示例图标");
-    expect((await rpc("fs.read", params)).result).toStrictEqual([{ ...shortcut, iconSrc: "示例图标" }]);
+    expect((await rpc("fs.read", params)).result).toStrictEqual([{ ...shortcut, scope: "user", iconSrc: "示例图标" }]);
   });
 
   it("桌面变更仅投影读取白名单和重命名路径，区分空桌面与刷新通知", () => {
@@ -300,7 +300,7 @@ describe("工作区宿主桥", () => {
       shortcuts: [{ ...item, scope: "user", iconCacheKey: "缓存.png", sizeBytes: 200 }],
       renames: [rename],
     })).toStrictEqual({
-      shortcuts: [{ ...item, iconSrc: "示例图标" }],
+      shortcuts: [{ ...item, scope: "user", iconSrc: "示例图标" }],
       renames: [{ oldPath: rename.oldPath, newPath: item.path }],
     });
     expect(workspaceDesktopChange({ shortcuts: [], renames: [] })).toStrictEqual({ shortcuts: [], renames: [] });

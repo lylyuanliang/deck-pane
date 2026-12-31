@@ -3,10 +3,10 @@ import { buildPluginContextPayload } from "../shared/pluginBridge";
 import { resolveCardPrivacy } from "../shared/cardPrivacy";
 import { CardPreviewProvider, SlotHeaderActionContext, SlotHeaderOrdinalContext } from "../shared/cardPreview";
 import { sanitizeRelativeHitShapes, type RelativeHitShape } from "../shared/hitShapes";
-import { listenDesktopShortcutsChanged, listenPluginsUpdated, readPluginEntry, type LoadedPlugin } from "../shared/ipc";
+import { listenDesktopShortcutsChanged, listenEvent, listenPluginsUpdated, readPluginEntry, type LoadedPlugin } from "../shared/ipc";
 import type { OrganizerLayout } from "../shared/organizerLayout";
 import type { CardInstance, DesktopRect, DockEdge } from "../shared/types";
-import { openDeckContextMenu } from "../shared/nativeContextMenu";
+import { openDeckContextMenu, openNativeShellContextMenu } from "../shared/nativeContextMenu";
 import { buildDesktopNewMenuAction } from "../shared/desktopNewMenu";
 import { buildPluginContextMenuRequest } from "../shared/pluginUiBridge";
 import {
@@ -27,7 +27,7 @@ import {
   type WorkspaceOccluder,
   type WorkspaceStore,
 } from "../shared/sandboxWorkspace";
-import { buildWorkspaceEntries, collectWorkspaceEntryIconKeys, validWorkspacePath } from "../shared/workspaceEntries";
+import { buildWorkspaceEntries, collectWorkspaceEntryIconKeys, isAllowedSystemIconPath, validWorkspacePath } from "../shared/workspaceEntries";
 import { CardContent } from "./CardContent";
 import { clearPluginEntryCache } from "./PluginCardHost";
 import { useWorkspaceSlotFit } from "./useWorkspaceSlotFit";
@@ -45,7 +45,7 @@ interface Props {
   layoutLocked: boolean;
   singleClickOpen?: boolean;
   visible: boolean;
-  onHitChange: (id: string, shapes: RelativeHitShape[]) => void;
+  onHitChange: (id: string, shapes: RelativeHitShape[], interactiveShapes?: RelativeHitShape[]) => void;
   onFailure: (reason: string) => void;
   onSelectTheme?: (themeId: string) => void;
   onOpenGallery?: () => void;
@@ -56,11 +56,106 @@ interface Props {
   onRevealCard?: (cardId: string) => void;
   onAddContainerItem?: (cardId: string, path: string, title?: string, folder?: boolean) => void;
   onRemoveContainerItem?: (cardId: string, itemId: string) => void;
+  onSetDesktopIconsHidden?: (hidden: boolean) => void;
 }
 
 const READY_TIMEOUT = 10000;
 const HIT_INTERVAL = 100;
 const KEEP_ALIVE_LIMIT = 5;
+const MAX_ICON_DATA_URLS = 256;
+const SCROLL_WILL_CHANGE_IDLE_MS = 900;
+
+/** 轻量双 32 位哈希（FNV-1a + DJB2）加长度，避免在 ref 中常驻大体积 HTML / base64 字符串。 */
+function fastTextHash(text: string): string {
+  let fnv = 0x811c9dc5;
+  let djb = 5381;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    fnv ^= ch;
+    fnv = Math.imul(fnv, 0x01000193);
+    djb = Math.imul(djb, 33) ^ ch;
+  }
+  return `${text.length}:${(fnv >>> 0).toString(36)}:${(djb >>> 0).toString(36)}`;
+}
+
+/** 递归计算上下文结构签名：长字符串（如 base64 图标）直接哈希，不生成整份 JSON 副本。 */
+function hashContextValue(value: unknown, hasher: { h1: number; h2: number }): void {
+  const mix = (str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      hasher.h1 ^= ch;
+      hasher.h1 = Math.imul(hasher.h1, 0x01000193);
+      hasher.h2 = Math.imul(hasher.h2, 33) ^ ch;
+    }
+    hasher.h1 ^= 0;
+    hasher.h1 = Math.imul(hasher.h1, 0x01000193);
+  };
+  if (value === null) {
+    mix("N");
+    return;
+  }
+  const type = typeof value;
+  if (type === "undefined") {
+    mix("U");
+    return;
+  }
+  if (type === "boolean") {
+    mix(value ? "T" : "F");
+    return;
+  }
+  if (type === "number") {
+    mix(`#${value}`);
+    return;
+  }
+  if (type === "string") {
+    const s = value as string;
+    mix(s.length > 64 ? `S${fastTextHash(s)}` : `s${s.length}:${s}`);
+    return;
+  }
+  if (Array.isArray(value)) {
+    mix(`[${value.length}`);
+    for (let i = 0; i < value.length; i++) {
+      hashContextValue(value[i], hasher);
+    }
+    mix("]");
+    return;
+  }
+  if (type === "object") {
+    const rec = value as Record<string, unknown>;
+    const keys = Object.keys(rec).sort();
+    mix(`{${keys.length}`);
+    for (const k of keys) {
+      if (rec[k] === undefined) continue;
+      mix(`k${k.length}:${k}`);
+      hashContextValue(rec[k], hasher);
+    }
+    mix("}");
+    return;
+  }
+  mix(`?${type}`);
+}
+
+function computeContextSignature(value: unknown): string {
+  const hasher = { h1: 0x811c9dc5, h2: 5381 };
+  hashContextValue(value, hasher);
+  return `${(hasher.h1 >>> 0).toString(36)}:${(hasher.h2 >>> 0).toString(36)}`;
+}
+
+/** 限制图标 dataURL 缓存上限：优先淘汰非当前活跃集合中的最早条目，避免长期运行后无限膨胀。 */
+function pruneIconCache(cache: Map<string, string>, keepKeys: ReadonlySet<string>): void {
+  if (cache.size <= MAX_ICON_DATA_URLS) return;
+  for (const key of cache.keys()) {
+    if (cache.size <= MAX_ICON_DATA_URLS) break;
+    if (!keepKeys.has(key)) {
+      cache.delete(key);
+    }
+  }
+  while (cache.size > MAX_ICON_DATA_URLS) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
 
 /** 直接使用桌面视口作为 L0 工作区舞台容器，并在方案 A 槽位上用宿主 React 原生合成真实卡片。 */
 export function SandboxWorkspaceStage(props: Props) {
@@ -73,8 +168,10 @@ export function SandboxWorkspaceStage(props: Props) {
   const latest = useRef(props);
   latest.current = props;
   const [loaded, setLoaded] = useState<{ id: string; token: number; html: string } | null>(null);
-  const loadedRef = useRef<{ id: string; token: number; html: string } | null>(null);
-  loadedRef.current = loaded;
+  const loadedRef = useRef<{ id: string; token: number; hash: string } | null>(null);
+  loadedRef.current = loaded ? { id: loaded.id, token: loaded.token, hash: fastTextHash(loaded.html) } : null;
+  const scrollLayerTimerRef = useRef<number | undefined>(undefined);
+  const slotsScrollingRef = useRef(false);
   const [reloadToken, setReloadToken] = useState(0);
   const activeSource =
     loaded && loaded.id === id && loaded.token === reloadToken ? loaded.html : undefined;
@@ -89,6 +186,7 @@ export function SandboxWorkspaceStage(props: Props) {
   const config = useRef<WorkspaceStore | null>(null);
   const iconDataUrls = useRef<Map<string, string>>(new Map());
   const regions = useRef<RelativeHitShape[]>([]);
+  const interactiveRegions = useRef<RelativeHitShape[] | undefined>(undefined);
   const lastContext = useRef<{ signature: string; state: object } | null>(null);
   const canReadDesktop = layout.permissions.includes("fs.read");
   const canReadWorkspace = layout.permissions.includes("workspace.read");
@@ -109,11 +207,43 @@ export function SandboxWorkspaceStage(props: Props) {
     [cards, canReadWorkspace],
   );
   const [iconCacheVersion, setIconCacheVersion] = useState(0);
+  const clearSlotsWillChange = useCallback(() => {
+    scrollLayerTimerRef.current = undefined;
+    slotsScrollingRef.current = false;
+    for (const el of slotElsRef.current.values()) {
+      if (el.style.willChange) el.style.willChange = "";
+    }
+  }, []);
+
+  const markSlotsScrolling = useCallback(() => {
+    if (!slotsScrollingRef.current) {
+      slotsScrollingRef.current = true;
+      for (const el of slotElsRef.current.values()) {
+        if (el.dataset.workspaceSlotActive === "true" && el.dataset.workspaceSlotFrameless === "true") {
+          el.style.willChange = "transform";
+        }
+      }
+    }
+    if (scrollLayerTimerRef.current !== undefined) {
+      window.clearTimeout(scrollLayerTimerRef.current);
+    }
+    scrollLayerTimerRef.current = window.setTimeout(clearSlotsWillChange, SCROLL_WILL_CHANGE_IDLE_MS);
+  }, [clearSlotsWillChange]);
+
+  useEffect(() => () => {
+    if (scrollLayerTimerRef.current !== undefined) {
+      window.clearTimeout(scrollLayerTimerRef.current);
+      scrollLayerTimerRef.current = undefined;
+    }
+  }, []);
+
   useEffect(() => {
     if (!entryIconKeys?.size) return;
     const before = iconDataUrls.current.size;
     let cancelled = false;
     void resolveIconDataUrlsCached([...entryIconKeys.values()], iconDataUrls.current).then(() => {
+      const keep = new Set([...entryIconKeys.values()].map(k => k.trim()).filter(Boolean));
+      pruneIconCache(iconDataUrls.current, keep);
       if (!cancelled && iconDataUrls.current.size !== before) {
         setIconCacheVersion(v => v + 1);
       }
@@ -145,6 +275,7 @@ export function SandboxWorkspaceStage(props: Props) {
     [cards, layout.replaces, canReadWorkspace],
   );
 
+  const overlayModeRef = useRef<"none" | "manual" | "cardPeek">("none");
   const send = useCallback((initial = false) => {
     if (!frame.current?.contentWindow || !config.current) return;
     const previous = lastContext.current;
@@ -159,12 +290,13 @@ export function SandboxWorkspaceStage(props: Props) {
         options: layout.options,
         visible: visible && !document.hidden,
         singleClickOpen: singleClickOpen === true,
+        overlayMode: overlayModeRef.current,
         entries: enrichedEntries,
         cards: cardSummaries,
         organizer: organizerSnapshot,
       },
     };
-    const signature = JSON.stringify(context);
+    const signature = computeContextSignature(context);
     if (!initial && previous?.signature === signature && previous.state === state) return;
     frame.current.contentWindow.postMessage({ ...context, config: state }, "*");
     lastContext.current = { signature, state };
@@ -212,8 +344,58 @@ export function SandboxWorkspaceStage(props: Props) {
     };
   }, [id, layout.pluginId, canReadDesktop]);
 
+  // 同步宿主覆盖态（none / manual / cardPeek）与桌面图标显隐变更给沙箱，避免 Esc 与开关状态脱节
   useEffect(() => {
-    onHitChange(id, visible ? regions.current : []);
+    let disposed = false;
+    const pushOverlay = (mode: "none" | "manual" | "cardPeek") => {
+      overlayModeRef.current = mode;
+      if (disposed || !lastContext.current) return;
+      frame.current?.contentWindow?.postMessage(
+        {
+          type: "td-host-event",
+          pluginId: layout.pluginId,
+          event: "workspace.overlayChanged",
+          payload: { mode },
+        },
+        "*",
+      );
+    };
+    const unlistenOverlay = listenEvent("desktop:overlay-mode-changed", (mode) => {
+      pushOverlay(mode);
+    }).catch(() => () => {});
+    const unlistenOverlayLegacy = listenEvent("desktop:overlay-changed", (enabled) => {
+      if (!enabled) {
+        pushOverlay("none");
+      } else if (overlayModeRef.current === "none") {
+        pushOverlay("manual");
+      }
+    }).catch(() => () => {});
+    const unlistenIcons = listenEvent("desktop:icons-visibility-changed", (payload) => {
+      if (disposed || !lastContext.current) return;
+      frame.current?.contentWindow?.postMessage(
+        {
+          type: "td-host-event",
+          pluginId: layout.pluginId,
+          event: "desktop.iconsVisibilityChanged",
+          payload,
+        },
+        "*",
+      );
+    }).catch(() => () => {});
+    return () => {
+      disposed = true;
+      void unlistenOverlay.then((fn) => fn()).catch(() => {});
+      void unlistenOverlayLegacy.then((fn) => fn()).catch(() => {});
+      void unlistenIcons.then((fn) => fn()).catch(() => {});
+    };
+  }, [layout.pluginId]);
+
+  useEffect(() => {
+    if (visible && interactiveRegions.current !== undefined) {
+      onHitChange(id, regions.current, interactiveRegions.current);
+    } else {
+      onHitChange(id, visible ? regions.current : []);
+    }
   return () => onHitChange(id, []);
   }, [id, visible, onHitChange]);
 
@@ -257,13 +439,14 @@ export function SandboxWorkspaceStage(props: Props) {
       if (disposed) return;
       clearPluginEntryCache();
       const current = latest.current.layout;
-      const expectedHtml = loadedRef.current?.id === id ? loadedRef.current.html : undefined;
+      const expectedHash = loadedRef.current?.id === id ? loadedRef.current.hash : undefined;
       void readPluginEntry(current.pluginId, current.entry)
         .then((nextHtml) => {
           if (disposed || !nextHtml.trim()) return;
-          if (expectedHtml !== undefined && nextHtml === expectedHtml) return;
+          if (expectedHash !== undefined && fastTextHash(nextHtml) === expectedHash) return;
           cachedSlotOrderRef.current = [];
           cachedSlotMetaRef.current.clear();
+          liveSlotPosRef.current.clear();
           setReloadToken(v => v + 1);
         })
         .catch(() => {
@@ -324,18 +507,27 @@ export function SandboxWorkspaceStage(props: Props) {
       timer = undefined;
       if (disposed || !latest.current.visible) return;
       previous = performance.now();
-      latest.current.onHitChange(id, regions.current);
+      if (interactiveRegions.current !== undefined) {
+        latest.current.onHitChange(id, regions.current, interactiveRegions.current);
+      } else {
+        latest.current.onHitChange(id, regions.current);
+      }
     };
-    const report = (raw: unknown) => {
+    const report = (raw: unknown, rawInteractive?: unknown) => {
       if (disposed) return 0;
       const { width: w, height: h } = latest.current;
       const next = sanitizeRelativeHitShapes(raw, w, h);
       if (!next.length) throw new Error("布局至少需要一个有效的命中区域");
+      const nextInteractive =
+        rawInteractive !== undefined
+          ? sanitizeRelativeHitShapes(rawInteractive, w, h)
+          : undefined;
       window.clearTimeout(deadline);
-      const signature = JSON.stringify(next);
+      const signature = JSON.stringify([next, nextInteractive ?? null]);
       if (signature === lastShapes) return next.length;
       lastShapes = signature;
       regions.current = next;
+      interactiveRegions.current = nextInteractive;
       const delay = HIT_INTERVAL - (performance.now() - previous);
       if (timer === undefined) {
         if (delay <= 0) flush();
@@ -377,6 +569,8 @@ export function SandboxWorkspaceStage(props: Props) {
               latest.current.onAddContainerItem?.(cardId, path, title, folder),
             onRemoveContainerItem: (cardId, itemId) =>
               latest.current.onRemoveContainerItem?.(cardId, itemId),
+            onSetDesktopIconsHidden: (hidden) =>
+              latest.current.onSetDesktopIconsHidden?.(hidden),
             onContextMenu: async (params) => {
               const target = frame.current?.contentWindow;
               const rect = frame.current?.getBoundingClientRect() ?? null;
@@ -396,6 +590,61 @@ export function SandboxWorkspaceStage(props: Props) {
               };
 
               if (params.kind === "local-path") {
+                if (isAllowedSystemIconPath(params.path)) {
+                  const systemPath = params.path;
+                  const title =
+                    typeof params.title === "string" && params.title.trim()
+                      ? params.title.trim().slice(0, 120)
+                      : "系统图标";
+                  if (params.shiftKey === true) {
+                    void openNativeShellContextMenu(systemPath, { extended: true }).then((res) => {
+                      if (res.invoked) {
+                        postEvent("workspace.contextMenuResult", { requestId, action: "opened" });
+                      }
+                    }).catch(() => {});
+                    return { ok: true };
+                  }
+                  openDeckContextMenu({
+                    kind: "custom",
+                    title,
+                    subtitle: "Windows 系统应用",
+                    badge: "SYS",
+                    iconKind: "folder",
+                    x: screenX,
+                    y: screenY,
+                    actions: [
+                      {
+                        id: "system-open",
+                        label: "打开",
+                        shortcut: "Enter",
+                        icon: "open",
+                        primary: true,
+                        onSelect: () => {
+                          postEvent("workspace.contextMenuResult", { requestId, action: "open" });
+                        },
+                      },
+                      {
+                        id: "system-native-menu",
+                        label: "系统原生菜单（属性 / 管理）",
+                        shortcut: "Shift+右键",
+                        icon: "shield",
+                        onSelect: async () => {
+                          try {
+                            const res = await openNativeShellContextMenu(systemPath, {
+                              extended: false,
+                            });
+                            if (res.invoked) {
+                              postEvent("workspace.contextMenuResult", { requestId, action: "opened" });
+                            }
+                          } catch {
+                            // 忽略系统菜单异常，避免影响沙箱舞台
+                          }
+                        },
+                      },
+                    ],
+                  });
+                  return { ok: true };
+                }
                 const isDir = params.isDir === true;
                 if (!validWorkspacePath(params.path, isDir)) {
                   throw new Error("无效或不允许的本机路径");
@@ -510,6 +759,7 @@ export function SandboxWorkspaceStage(props: Props) {
               const clipTop = typeof rawTop === "number" && Number.isFinite(rawTop) && rawTop > 0 ? Math.min(slot.height, rawTop) : undefined;
               const clipBottom = typeof rawBottom === "number" && Number.isFinite(rawBottom) && rawBottom > 0 ? Math.min(slot.height, rawBottom) : undefined;
               liveSlotPosRef.current.set(cardId, { x, y, clipTop, clipBottom });
+              markSlotsScrolling();
               el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
               const nextClip = buildSlotClipPath({ ...slot, x, y, clipTop, clipBottom }, currentOccluders);
               el.style.clipPath = nextClip ?? "";
@@ -538,6 +788,15 @@ export function SandboxWorkspaceStage(props: Props) {
   const cachedSlotOrderRef = useRef<string[]>([]);
   const cachedSlotMetaRef = useRef<Map<string, WorkspaceCardSlot>>(new Map());
 
+  // 舞台隐藏时释放槽位热缓存索引与临时坐标映射，避免后台驻留旧引用。
+  useEffect(() => {
+    if (visible) return;
+    cachedSlotOrderRef.current = [];
+    cachedSlotMetaRef.current.clear();
+    liveSlotPosRef.current.clear();
+    clearSlotsWillChange();
+  }, [visible, clearSlotsWillChange]);
+
   // 槽位只渲染在宿主 React 树中，确保隐私锁、邮箱、保险箱与消息总线 100% 沿用原生保护；
   // 对最近访问的非私密卡片保留 LRU 热缓存（切走隐藏不卸载），消除剪贴板/Todo 等插件卡反复冷启动。
   const renderedSlots = useMemo(() => {
@@ -548,10 +807,12 @@ export function SandboxWorkspaceStage(props: Props) {
       const card = byId.get(cid);
       if (!card) {
         cachedSlotMetaRef.current.delete(cid);
+        liveSlotPosRef.current.delete(cid);
         return false;
       }
       if (resolveCardPrivacy(card, plugins)) {
         cachedSlotMetaRef.current.delete(cid);
+        liveSlotPosRef.current.delete(cid);
         return false;
       }
       return !activeIds.has(cid);
@@ -567,6 +828,7 @@ export function SandboxWorkspaceStage(props: Props) {
       const evicted = order.shift();
       if (evicted && !activeIds.has(evicted)) {
         cachedSlotMetaRef.current.delete(evicted);
+        liveSlotPosRef.current.delete(evicted);
       }
     }
     cachedSlotOrderRef.current = order;
@@ -613,6 +875,7 @@ export function SandboxWorkspaceStage(props: Props) {
       }
       node = node.parentElement;
     }
+    markSlotsScrolling();
     frame.current?.contentWindow?.postMessage(
       {
         type: "td-host-event",
@@ -626,7 +889,7 @@ export function SandboxWorkspaceStage(props: Props) {
       },
       "*",
     );
-  }, [layout.pluginId]);
+  }, [layout.pluginId, markSlotsScrolling]);
 
   return (
     <>
@@ -719,7 +982,6 @@ export function SandboxWorkspaceStage(props: Props) {
               width: slot.width,
               height: slot.height,
               clipPath,
-              willChange: active && slot.frameless ? "transform" : undefined,
               visibility: active ? "visible" : "hidden",
               pointerEvents: active ? "auto" : "none",
             }}

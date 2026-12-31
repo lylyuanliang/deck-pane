@@ -1,14 +1,15 @@
 import { CORE_CARD_TEMPLATES } from "./cardTemplates";
 import { resolveCardPrivacy } from "./cardPrivacy";
 import {
-  launchTool, listDesktopShortcuts, openFolderOrTerminal, openSettingsWindow, openWindowsSettingsPage,
+  getDesktopIconsVisible, launchTool, listDesktopShortcuts, openFolderOrTerminal, openSettingsWindow, openWindowsSettingsPage,
   readCachedIconsDataUrls, readWorkspaceLayoutConfig, resolveShortcutIconSrc, saveWorkspaceLayoutConfig,
+  setDesktopIconsHidden, setDesktopOverlay,
   type DesktopShortcut, type DesktopShortcutsChangedPayload, type LoadedPlugin, type LoadedTheme,
 } from "./ipc";
 import { readOrganizerLayout, type OrganizerLayout } from "./organizerLayout";
 import { PluginBridgeHost } from "./pluginBridge";
 import type { CardInstance } from "./types";
-import { resolveWorkspaceLaunch, validWorkspacePath } from "./workspaceEntries";
+import { isAllowedSystemIconPath, resolveWorkspaceLaunch, validWorkspacePath } from "./workspaceEntries";
 import { createWorkspaceFileSearch, migrateSearchMode } from "./workspaceFileSearch";
 
 export interface SandboxLayout {
@@ -79,6 +80,7 @@ export interface WorkspaceHostCallbacks {
   onAddContainerItem?: (cardId: string, path: string, title?: string, folder?: boolean) => void;
   onRemoveContainerItem?: (cardId: string, itemId: string) => void;
   onContextMenu?: (params: Record<string, unknown>) => Promise<unknown>;
+  onSetDesktopIconsHidden?: (hidden: boolean) => void;
 }
 
 const MAX_SLOTS = 12;
@@ -455,11 +457,11 @@ export async function resolveIconDataUrlsCached(
   return cache;
 }
 
-// 主动读取与变更事件共用白名单，不向沙箱透传缓存键、来源、修改时间等额外属性。
+// 主动读取与变更事件共用白名单，透传 scope 以便沙箱区分受信任系统虚拟图标。
 function workspaceShortcut(item: DesktopShortcut, iconCache?: ReadonlyMap<string, string>) {
   const key = typeof item.iconCacheKey === "string" ? item.iconCacheKey.trim() : "";
   const iconSrc = (key && iconCache?.get(key)) || resolveShortcutIconSrc(item);
-  return { name: item.name, path: item.path, kind: item.kind, iconSrc };
+  return { name: item.name, path: item.path, kind: item.kind, scope: item.scope, iconSrc };
 }
 
 export function workspaceDesktopChange(
@@ -479,7 +481,7 @@ export function createWorkspaceBridge(
   layout: SandboxLayout,
   store: WorkspaceStore,
   cards: () => CardInstance[],
-  report: (raw: unknown) => number,
+  report: (raw: unknown, rawInteractive?: unknown) => number,
   callbacks: WorkspaceHostCallbacks = {},
   getViewport: () => { width: number; height: number } = () => ({ width: 1280, height: 720 }),
 ) {
@@ -492,9 +494,30 @@ export function createWorkspaceBridge(
       return typeof key === "string" && Object.hasOwn(data, key) ? data[key] : null;
     },
     storageSet: ({ key, value }) => store.set(key, value),
-    hitRegionSetShapes: async ({ shapes }) => ({ ok: true, count: report(shapes) }),
+    hitRegionSetShapes: async ({ shapes, interactiveShapes }) => ({
+      ok: true,
+      count:
+        interactiveShapes !== undefined
+          ? report(shapes, interactiveShapes)
+          : report(shapes),
+    }),
     uiContextMenu: params =>
       callbacks.onContextMenu ? callbacks.onContextMenu(params) : Promise.resolve({ ok: false }),
+    desktopIcons: async params => {
+      if (typeof params.hidden === "boolean") {
+        await setDesktopIconsHidden(params.hidden);
+        callbacks.onSetDesktopIconsHidden?.(params.hidden);
+        return { ok: true, hidden: params.hidden, visible: !params.hidden };
+      }
+      if (typeof params.visible === "boolean") {
+        const hidden = !params.visible;
+        await setDesktopIconsHidden(hidden);
+        callbacks.onSetDesktopIconsHidden?.(hidden);
+        return { ok: true, hidden, visible: params.visible };
+      }
+      const visible = await getDesktopIconsVisible();
+      return { ok: true, hidden: !visible, visible };
+    },
     themeSelect: async ({ themeId }) => {
       if (typeof themeId !== "string" || !layout.siblingThemeIds.includes(themeId)) {
         throw new Error("仅允许切换到当前插件声明的主题预设");
@@ -518,6 +541,10 @@ export function createWorkspaceBridge(
       const action = params.action;
       if (action === "openGallery") {
         callbacks.onOpenGallery?.();
+        return { ok: true };
+      }
+      if (action === "exitOverlay") {
+        await setDesktopOverlay(false);
         return { ok: true };
       }
       if (action === "openSettings") {
@@ -588,10 +615,11 @@ export function createWorkspaceBridge(
         launch = resolveWorkspaceLaunch(cards(), params.cardId, params.itemId);
         if (!launch) throw new Error("入口已移除或不可用");
       } else {
-        if (!validWorkspacePath(params.path, params.openFolder === true)) {
-          throw new Error("仅允许本机应用、文件和目录");
+        const isSystem = params.openFolder !== true && isAllowedSystemIconPath(params.path);
+        if (!isSystem && !validWorkspacePath(params.path, params.openFolder === true)) {
+          throw new Error("仅允许本机应用、文件和目录或受信任系统图标");
         }
-        launch = { path: params.path, openFolder: params.openFolder === true };
+        launch = { path: params.path as string, openFolder: params.openFolder === true };
       }
       try {
         if (launch.openFolder) await openFolderOrTerminal(launch.path, false);
