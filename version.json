@@ -5,20 +5,5 @@
   "notes": [
     "插件详情 Markdown 渲染升级：markdownLite 新增支持 **加粗**、`行内代码`、GFM 表格、有序列表、引用块与分割线，继续保持纯 React 节点渲染（零 raw HTML / 外链注入），全部插件的 DETAIL.md 立即清晰展示"
   ],
-  "artifacts": [
-    {
-      "name": "DeckPane-v2.6.1-windows-x64-portable.zip",
-      "platform": "Windows x64 绿色便携版（解压即用）",
-      "sha256": "a385eaa31d80282dbb8f072c23b82d61022d5115baa27a48540bd3e7254a7979",
-      "size": 8192315,
-      "sizeText": "7.81 MiB"
-    },
-    {
-      "name": "DeckPane-v2.6.1-windows-x64-setup.exe",
-      "platform": "Windows x64 安装包（NSIS 用户态免管理员）",
-      "sha256": "978979f02008286e4c3242ecd816e795077374d1e457a39efca2eecf80103515",
-      "size": 6806424,
-      "sizeText": "6.49 MiB"
-    }
-  ]
+  "artifacts": []
 }
