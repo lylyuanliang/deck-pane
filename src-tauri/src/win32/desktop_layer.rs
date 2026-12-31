@@ -238,8 +238,28 @@ impl HitShape {
 #[derive(Default, Clone)]
 pub struct HitRegionTracker {
     shapes: Arc<RwLock<Vec<HitShape>>>,
+    /// 可选的「交互触发区域」集合：为 Some 时仅这些区域触发/维持 CardPeek 置顶预览，
+    /// 解决不透明壁纸需要吸收点击但点空白壁纸不应触发置顶的场景
+    interactive_shapes: Arc<RwLock<Option<Vec<HitShape>>>>,
     sync_tx: Arc<RwLock<Option<std::sync::mpsc::SyncSender<()>>>>,
     outside_click_armed: Arc<AtomicBool>,
+}
+
+/// 裁剪单帧命中图形上限，并对超顶点数的多边形按均匀步长抽稀保留完整轮廓
+fn normalize_hit_shapes(next: Vec<HitShape>) -> Vec<HitShape> {
+    next.into_iter()
+        .take(MAX_HIT_SHAPES_PER_FRAME)
+        .map(|shape| match shape {
+            HitShape::Polygon { points } if points.len() > MAX_POLYGON_VERTICES => {
+                let total = points.len();
+                let sampled = (0..MAX_POLYGON_VERTICES)
+                    .map(|idx| points[(idx * total) / MAX_POLYGON_VERTICES])
+                    .collect();
+                HitShape::Polygon { points: sampled }
+            }
+            other => other,
+        })
+        .collect()
 }
 
 impl HitRegionTracker {
@@ -255,23 +275,22 @@ impl HitRegionTracker {
 
     /// 更新当前结构化几何命中区列表，并立即唤醒穿透同步线程按当前光标位置刷新
     pub fn set_shapes(&self, next: Vec<HitShape>) {
-        let bounded: Vec<HitShape> = next
-            .into_iter()
-            .take(MAX_HIT_SHAPES_PER_FRAME)
-            .map(|shape| match shape {
-                HitShape::Polygon { points } if points.len() > MAX_POLYGON_VERTICES => {
-                    // 按均匀步长抽稀保留完整外轮廓，避免截断尾部造成半个图形缺失
-                    let total = points.len();
-                    let sampled = (0..MAX_POLYGON_VERTICES)
-                        .map(|idx| points[(idx * total) / MAX_POLYGON_VERTICES])
-                        .collect();
-                    HitShape::Polygon { points: sampled }
-                }
-                other => other,
-            })
-            .collect();
+        self.set_shapes_with_interactive(next, None);
+    }
+
+    /// 原子更新命中区（控制穿透）与可选交互区（控制 CardPeek 置顶预览触发/退出）
+    pub fn set_shapes_with_interactive(
+        &self,
+        next: Vec<HitShape>,
+        interactive: Option<Vec<HitShape>>,
+    ) {
+        let bounded = normalize_hit_shapes(next);
+        let bounded_interactive = interactive.map(normalize_hit_shapes);
         if let Ok(mut guard) = self.shapes.write() {
             *guard = bounded;
+        }
+        if let Ok(mut guard) = self.interactive_shapes.write() {
+            *guard = bounded_interactive;
         }
         self.notify_sync();
     }
@@ -305,6 +324,16 @@ impl HitRegionTracker {
             .read()
             .map(|list| list.iter().any(|shape| shape.contains_point(px, py)))
             .unwrap_or(false)
+    }
+
+    /// 判断坐标点是否落入可触发/维持 CardPeek 置顶预览的交互区域内（未单独上报时回退 shapes）
+    pub fn contains_interactive_point(&self, px: i32, py: i32) -> bool {
+        if let Ok(guard) = self.interactive_shapes.read() {
+            if let Some(list) = guard.as_ref() {
+                return list.iter().any(|shape| shape.contains_point(px, py));
+            }
+        }
+        self.contains_point(px, py)
     }
 
     /// 设置当前是否存在需要响应外部点击自动收起的桌面弹出层（空闲为 false，零额外 IPC 开销）
@@ -1468,17 +1497,19 @@ where
                     continue;
                 };
                 // 点击背后元素置顶预览态：工具元素保持可交互，非工具区（含下方应用窗口）立刻穿透；
-                // 一旦点击非工具区（且非原生右键菜单）立即通知宿主沉回桌面层；弹出层外部点击仍正常广播
+                // 一旦点击非交互区（含不透明壁纸空白处，且非原生右键菜单）立即通知宿主沉回桌面层；弹出层外部点击仍正常广播
                 if matches!(mode, DesktopOverlayKind::CardPeek) {
                     let desired = !worker_tracker.contains_point(px, py);
                     sync_click_through(desired);
                     if let Some((cx, cy)) = click_pos {
-                        let outside = !worker_tracker.contains_point(cx, cy);
+                        let outside_hit = !worker_tracker.contains_point(cx, cy);
+                        let outside_interactive =
+                            !worker_tracker.contains_interactive_point(cx, cy);
                         let is_menu = crate::win32::foreground_hook::is_popup_menu_foreground();
                         if worker_tracker.is_outside_click_armed() {
-                            on_outside_click(cx, cy, outside);
+                            on_outside_click(cx, cy, outside_hit);
                         }
-                        if outside && !is_menu {
+                        if outside_interactive && !is_menu {
                             on_card_peek(false);
                         }
                     }
@@ -1523,9 +1554,9 @@ where
                         }
                     }
                 }
-                // 常规桌面态下点击了暴露在普通应用窗口旁的 Deck Pane 工具元素时，通知宿主按模式决定是否轻量置顶
+                // 常规桌面态下点击了暴露在普通应用窗口旁的有意义工具元素时，通知宿主按模式决定是否轻量置顶
                 if let Some((cx, cy)) = click_pos {
-                    if worker_tracker.contains_point(cx, cy)
+                    if worker_tracker.contains_interactive_point(cx, cy)
                         && is_point_on_exposed_desktop(hwnd_raw, cx, cy)
                         && crate::win32::desktop_overlay::has_visible_app_window(hwnd_raw)
                     {

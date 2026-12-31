@@ -1387,7 +1387,7 @@ async fn handle_desktop_organizer(
             serde_json::to_value(list).map_err(|e| handler_err(e.to_string()))
         }
         "organizer.get_icons_visibility" => {
-            let hidden = state.icon_flag_file.exists();
+            let hidden = !crate::resolve_desktop_icons_visible(&state.icon_flag_file);
             Ok(json!({ "hidden": hidden }))
         }
         "organizer.set_icons_hidden" => {
@@ -1400,13 +1400,15 @@ async fn handle_desktop_organizer(
                 .await
                 .map_err(|e| handler_err(format!("切换桌面图标状态异常: {e}")))?
                 .map_err(handler_err)?;
+            let visible = crate::resolve_desktop_icons_visible(&state.icon_flag_file);
+            crate::sync_desktop_icons_tray_state(app, visible);
             emit_internal_event(
                 app,
                 "organizer.icons_visibility_changed",
                 "desktop-organizer",
-                json!({ "hidden": hidden }),
+                json!({ "hidden": !visible }),
             );
-            Ok(json!({ "hidden": hidden }))
+            Ok(json!({ "hidden": !visible }))
         }
         "organizer.refresh" => {
             let icon_cache_dir = state.paths.icon_cache_dir.clone();
