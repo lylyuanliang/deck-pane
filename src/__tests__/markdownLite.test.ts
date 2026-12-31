@@ -1,6 +1,6 @@
 // 插件说明（DETAIL.md）的极简渲染
 import { describe, expect, it } from "vitest";
-import { parseMarkdownLite } from "../shared/markdownLite";
+import { parseInlineMarkdown, parseMarkdownLite } from "../shared/markdownLite";
 
 describe("parseMarkdownLite", () => {
   it("识别标题层级", () => {
@@ -49,6 +49,37 @@ describe("parseMarkdownLite", () => {
     const blocks = parseMarkdownLite("正文 <img src=x onerror=alert(1)> 结束");
     expect(blocks).toEqual([
       { type: "paragraph", text: "正文 <img src=x onerror=alert(1)> 结束" },
+    ]);
+  });
+
+  it("支持有序列表、引用、分割线与 GFM 表格", () => {
+    const md = [
+      "1. 第一步",
+      "2. 第二步",
+      "",
+      "> 提示说明",
+      "",
+      "---",
+      "",
+      "| 名称 | 默认 |",
+      "| :--- | :--- |",
+      "| 昵称 | 小橘 |",
+    ].join("\n");
+    expect(parseMarkdownLite(md)).toEqual([
+      { type: "ordered", items: ["第一步", "第二步"] },
+      { type: "quote", text: "提示说明" },
+      { type: "hr" },
+      { type: "table", headers: ["名称", "默认"], rows: [["昵称", "小橘"]] },
+    ]);
+  });
+
+  it("行内解析仅识别加粗与行内代码，原始 HTML 保留纯文本", () => {
+    expect(parseInlineMarkdown("开启 **实时同步** 并调用 `bus.call` <b>x</b>")).toEqual([
+      { type: "text", text: "开启 " },
+      { type: "bold", text: "实时同步" },
+      { type: "text", text: " 并调用 " },
+      { type: "code", text: "bus.call" },
+      { type: "text", text: " <b>x</b>" },
     ]);
   });
 });

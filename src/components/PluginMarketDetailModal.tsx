@@ -8,7 +8,40 @@ import { PluginCardCover } from "./PluginCardCover";
 import { PluginIcon } from "./PluginIcon";
 import { PluginImagePreviewModal } from "./PluginImagePreviewModal";
 import type { MarketDownloads, MarketVersion } from "../shared/ipc";
-import { parseMarkdownLite } from "../shared/markdownLite";
+import { parseInlineMarkdown, parseMarkdownLite } from "../shared/markdownLite";
+
+/** 将单行文本安全渲染为 React 节点（仅支持加粗与行内代码，拒绝 raw HTML） */
+function renderInlineText(text: string) {
+  return parseInlineMarkdown(text).map((seg, idx) => {
+    if (seg.type === "bold") {
+      return (
+        <strong
+          key={idx}
+          className="font-semibold"
+          style={{ color: "var(--td-text-primary)" }}
+        >
+          {seg.text}
+        </strong>
+      );
+    }
+    if (seg.type === "code") {
+      return (
+        <code
+          key={idx}
+          className="rounded px-1 py-0.5 font-mono text-[0.6875rem]"
+          style={{
+            background: "rgba(var(--td-card-rgb) / 0.78)",
+            border: "1px solid var(--td-card-border)",
+            color: "var(--td-text-primary)",
+          }}
+        >
+          {seg.text}
+        </code>
+      );
+    }
+    return <span key={idx}>{seg.text}</span>;
+  });
+}
 import { isSafeHttpUrl } from "../shared/pluginAssets";
 import {
   capabilityLabel,
@@ -594,7 +627,7 @@ export function PluginMarketDetailModal({
                             fontSize: 12 + Math.max(0, 4 - block.level),
                           }}
                         >
-                          {block.text}
+                          {renderInlineText(block.text)}
                         </div>
                       );
                     }
@@ -602,9 +635,90 @@ export function PluginMarketDetailModal({
                       return (
                         <ul key={index} className="list-disc space-y-0.5 pl-4">
                           {block.items.map((item, itemIndex) => (
-                            <li key={itemIndex}>{item}</li>
+                            <li key={itemIndex}>{renderInlineText(item)}</li>
                           ))}
                         </ul>
+                      );
+                    }
+                    if (block.type === "ordered") {
+                      return (
+                        <ol key={index} className="list-decimal space-y-0.5 pl-5">
+                          {block.items.map((item, itemIndex) => (
+                            <li key={itemIndex}>{renderInlineText(item)}</li>
+                          ))}
+                        </ol>
+                      );
+                    }
+                    if (block.type === "table") {
+                      return (
+                        <div
+                          key={index}
+                          className="overflow-x-auto rounded-lg border"
+                          style={{ borderColor: "var(--td-card-border)" }}
+                        >
+                          <table className="w-full border-collapse text-left text-[0.6875rem]">
+                            <thead>
+                              <tr
+                                style={{
+                                  background: "rgba(var(--td-card-rgb) / 0.65)",
+                                }}
+                              >
+                                {block.headers.map((h, hi) => (
+                                  <th
+                                    key={hi}
+                                    className="border-b px-2.5 py-1.5 font-semibold"
+                                    style={{
+                                      borderColor: "var(--td-card-border)",
+                                      color: "var(--td-text-primary)",
+                                    }}
+                                  >
+                                    {renderInlineText(h)}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {block.rows.map((row, ri) => (
+                                <tr key={ri}>
+                                  {block.headers.map((_, ci) => (
+                                    <td
+                                      key={ci}
+                                      className="border-t px-2.5 py-1.5 align-top"
+                                      style={{
+                                        borderColor: "var(--td-card-border)",
+                                      }}
+                                    >
+                                      {renderInlineText(row[ci] ?? "")}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    }
+                    if (block.type === "quote") {
+                      return (
+                        <blockquote
+                          key={index}
+                          className="border-l-2 pl-3 italic"
+                          style={{
+                            borderColor: "var(--td-accent)",
+                            color: "var(--td-text-muted)",
+                          }}
+                        >
+                          {renderInlineText(block.text)}
+                        </blockquote>
+                      );
+                    }
+                    if (block.type === "hr") {
+                      return (
+                        <hr
+                          key={index}
+                          className="my-2 border-0 border-t"
+                          style={{ borderColor: "var(--td-card-border)" }}
+                        />
                       );
                     }
                     if (block.type === "code") {
@@ -621,7 +735,7 @@ export function PluginMarketDetailModal({
                         </pre>
                       );
                     }
-                    return <p key={index}>{block.text}</p>;
+                    return <p key={index}>{renderInlineText(block.text)}</p>;
                   })}
                 </div>
               )}
