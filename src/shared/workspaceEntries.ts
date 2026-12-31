@@ -39,6 +39,31 @@ const executable = /\.(exe|lnk)$/i;
 const unsafeFile = /\.(bat|cmd|com|ps1|psm1|psd1|vbs?|vbe|js|jse|ws[cfh]|hta|sh|bash|pyw?|rb|pl|scr|pif|msi|msp|cpl|reg|inf|url|scf|application|appref-ms|jar)$/i;
 const reservedDevice = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
 
+/** 与后端 WINDOWS_DESKTOP_SYSTEM_ICONS 严格一致的受信任桌面系统图标 CLSID 白名单 */
+export const WINDOWS_DESKTOP_SYSTEM_ICON_CLSIDS = new Set([
+  "{20D04FE0-3AEA-1069-A2D8-08002B30309D}", // 此电脑
+  "{59031A47-3F72-44A7-89C5-5595FE6B30EE}", // 用户的文件
+  "{645FF040-5081-101B-9F08-00AA002F954E}", // 回收站
+  "{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}", // 控制面板
+  "{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", // 网络
+]);
+
+/** 校验是否为受信任白名单内的 Windows Shell 系统虚拟图标路径（`shell:::{CLSID}` / `::{CLSID}`） */
+export function isAllowedSystemIconPath(path: unknown): path is string {
+  if (typeof path !== "string") return false;
+  const trimmed = path.trim();
+  const lower = trimmed.toLowerCase();
+  let clsid = "";
+  if (lower.startsWith("shell:::")) {
+    clsid = trimmed.slice("shell:::".length);
+  } else if (trimmed.startsWith("::")) {
+    clsid = trimmed.slice(2);
+  } else {
+    return false;
+  }
+  return WINDOWS_DESKTOP_SYSTEM_ICON_CLSIDS.has(clsid.toUpperCase());
+}
+
 // 在宿主检查 Windows 盘符绝对路径，拒绝相对跳转、设备名、备用数据流和脚本。
 export function validWorkspacePath(path: unknown, folder: boolean): path is string {
   if (typeof path !== "string" || !/^[a-z]:[\\/]/i.test(path)) return false;

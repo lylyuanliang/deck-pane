@@ -609,6 +609,8 @@ export interface IpcEventMap {
   "desktop:overlay-changed": boolean;
   /** 桌面态顶层覆盖模式细分广播（none / manual / cardPeek） */
   "desktop:overlay-mode-changed": "none" | "manual" | "cardPeek";
+  /** 系统桌面图标显隐状态变化广播 */
+  "desktop:icons-visibility-changed": { hidden: boolean; visible: boolean };
   /** 桌面新增、删除或重命名快捷方式/文件夹/文件时的实时推送快照 */
   "desktop:shortcuts-changed": DesktopShortcutsChangedPayload;
   "card:reveal": { cardId: string };
@@ -941,6 +943,11 @@ export function fetchUrlMetadata(url: string): Promise<UrlMetadata> {
   }));
 }
 
+/** 查询系统桌面图标当前是否可见 */
+export function getDesktopIconsVisible(): Promise<boolean> {
+  return safeInvoke("get_desktop_icons_visible", undefined, () => true);
+}
+
 /** 设置系统桌面图标显隐状态 */
 export function setDesktopIconsHidden(hidden: boolean): Promise<void> {
   return safeInvoke("set_desktop_icons_hidden", { hidden }, () => undefined);
@@ -956,9 +963,16 @@ export function updateDesktopHitRects(rects: HitRect[]): Promise<void> {
   return safeInvoke("update_desktop_hit_rects", { rects }, () => undefined);
 }
 
-/** 上报桌面态画布的结构化几何命中区集合（兼容降级到包围矩形列表） */
-export function updateDesktopHitShapes(shapes: HitShape[]): Promise<void> {
-  return safeInvoke("update_desktop_hit_shapes", { shapes }, () => undefined);
+/** 上报桌面态画布的结构化几何命中区集合（可选附带仅用于触发/退出置顶预览的交互区域） */
+export function updateDesktopHitShapes(
+  shapes: HitShape[],
+  interactiveShapes?: HitShape[],
+): Promise<void> {
+  const payload =
+    interactiveShapes !== undefined
+      ? { shapes, interactiveShapes }
+      : { shapes };
+  return safeInvoke("update_desktop_hit_shapes", payload, () => undefined);
 }
 
 /** 切换桌面弹出层外部点击监听开关（存在展开的弹出菜单时启用，关闭后恢复零开销） */

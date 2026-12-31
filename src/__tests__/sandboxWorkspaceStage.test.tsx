@@ -97,7 +97,7 @@ describe("沙箱工作区桌面接线", () => {
     notify({ shortcuts: [{ ...item, scope: "user", iconDataUrl: "测试图标" }], renames: [] });
     expect(sent).toHaveBeenCalledWith({
       type: "td-host-event", pluginId: props.layout.pluginId, event: "desktop.shortcutsChanged",
-      payload: { shortcuts: [{ ...item, iconSrc: "测试图标" }], renames: [] },
+      payload: { shortcuts: [{ ...item, scope: "user", iconSrc: "测试图标" }], renames: [] },
     }, "*");
     unmount();
     expect(stop).toHaveBeenCalledTimes(1);

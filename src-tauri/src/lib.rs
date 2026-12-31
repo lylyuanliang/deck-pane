@@ -89,6 +89,7 @@ pub struct RuntimeHandles {
     desktop_active: Arc<AtomicBool>,
     overlay_kind: Arc<AtomicU8>,
     pub autostart_menu_item: Option<CheckMenuItem<tauri::Wry>>,
+    pub desktop_icons_menu_item: Option<CheckMenuItem<tauri::Wry>>,
     pub tray_menu: Option<Menu<tauri::Wry>>,
     pub tray_update_item: Option<MenuItem<tauri::Wry>>,
 }
@@ -117,6 +118,7 @@ impl RuntimeHandles {
         }
         self.edge_handle.take();
         self.autostart_menu_item.take();
+        self.desktop_icons_menu_item.take();
         self.tray_update_item.take();
         self.tray_menu.take();
     }
@@ -598,21 +600,50 @@ pub fn apply_runtime_settings_reload(
     Ok(())
 }
 
-/// 构建并挂载系统托盘菜单与交互事件，返回托盘菜单与开机自启复选菜单项句柄
+/// 解析当前桌面图标真实可见性（优先读取 Win32 SysListView32 状态，不可达时回退脏标记文件）
+pub(crate) fn resolve_desktop_icons_visible(flag_file: &std::path::Path) -> bool {
+    shell_ops::is_desktop_icons_visible().unwrap_or_else(|| !flag_file.exists())
+}
+
+/// 同步系统托盘「显示桌面图标」复选状态，并向前端广播最新可见性事件
+pub(crate) fn sync_desktop_icons_tray_state(app: &AppHandle, visible: bool) {
+    if let Some(handles) = app.try_state::<Mutex<RuntimeHandles>>() {
+        if let Ok(guard) = handles.lock() {
+            if let Some(item) = guard.desktop_icons_menu_item.as_ref() {
+                let _ = item.set_checked(visible);
+            }
+        }
+    }
+    let _ = app.emit(
+        "desktop:icons-visibility-changed",
+        serde_json::json!({
+            "hidden": !visible,
+            "visible": visible,
+        }),
+    );
+}
+
+/// 构建并挂载系统托盘菜单与交互事件，返回托盘菜单与复选菜单项句柄
 fn setup_tray_icon(
     app: &AppHandle,
     initial_autostart: bool,
-) -> tauri::Result<(Menu<tauri::Wry>, CheckMenuItem<tauri::Wry>)> {
+    initial_desktop_icons_visible: bool,
+) -> tauri::Result<(
+    Menu<tauri::Wry>,
+    CheckMenuItem<tauri::Wry>,
+    CheckMenuItem<tauri::Wry>,
+)> {
     let open_settings_item =
         MenuItem::with_id(app, "open_settings", "打开设置", true, None::<&str>)?;
     let toggle_dual_item =
         MenuItem::with_id(app, "toggle_dual_mode", "切换显示", true, None::<&str>)?;
     let separator_main = PredefinedMenuItem::separator(app)?;
-    let restore_icons_item = MenuItem::with_id(
+    let desktop_icons_item = CheckMenuItem::with_id(
         app,
-        "restore_desktop_icons",
-        "恢复桌面图标",
+        "toggle_desktop_icons",
+        "显示桌面图标",
         true,
+        initial_desktop_icons_visible,
         None::<&str>,
     )?;
     let reload_plugins_item =
@@ -636,7 +667,7 @@ fn setup_tray_icon(
             &toggle_dual_item,
             &open_settings_item,
             &separator_main,
-            &restore_icons_item,
+            &desktop_icons_item,
             &reload_plugins_item,
             &backup_item,
             &autostart_item,
@@ -646,6 +677,8 @@ fn setup_tray_icon(
     )?;
 
     let autostart_handle = autostart_item.clone();
+    let desktop_icons_handle = desktop_icons_item.clone();
+    let desktop_icons_hover_handle = desktop_icons_item.clone();
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -670,9 +703,22 @@ fn setup_tray_icon(
                     trigger_dual_mode_toggle(&handle, false);
                 });
             }
-            "restore_desktop_icons" => {
-                let state = app.state::<AppState>();
-                let _ = shell_ops::set_desktop_icons_hidden(&state.icon_flag_file, false);
+            "toggle_desktop_icons" => {
+                // 跨进程与 explorer 通信放到后台线程，避免阻塞托盘模态消息循环
+                let handle = app.clone();
+                let item_handle = desktop_icons_handle.clone();
+                std::thread::spawn(move || {
+                    let state = handle.state::<AppState>();
+                    let currently_visible = resolve_desktop_icons_visible(&state.icon_flag_file);
+                    let next_hidden = currently_visible;
+                    let result =
+                        shell_ops::set_desktop_icons_hidden(&state.icon_flag_file, next_hidden);
+                    let actual_visible = resolve_desktop_icons_visible(&state.icon_flag_file);
+                    let _ = item_handle.set_checked(actual_visible);
+                    if result.is_ok() {
+                        sync_desktop_icons_tray_state(&handle, actual_visible);
+                    }
+                });
             }
             "reload_plugins" => {
                 let state = app.state::<AppState>();
@@ -703,18 +749,28 @@ fn setup_tray_icon(
             }
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
+        .on_tray_icon_event(move |tray, event| match event {
+            TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } = event
-            {
+            } => {
                 let handle = tray.app_handle().clone();
                 std::thread::spawn(move || {
                     trigger_dual_mode_toggle(&handle, false);
                 });
             }
+            TrayIconEvent::Click {
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Down,
+                ..
+            } => {
+                // 右键菜单在 WM_RBUTTONUP 弹出，按下瞬间对齐一次真实桌面图标状态，覆盖外部 Explorer 手动切换
+                let state = tray.app_handle().state::<AppState>();
+                let visible = resolve_desktop_icons_visible(&state.icon_flag_file);
+                let _ = desktop_icons_hover_handle.set_checked(visible);
+            }
+            _ => {}
         });
 
     if let Some(icon) = app.default_window_icon() {
@@ -722,7 +778,7 @@ fn setup_tray_icon(
     }
 
     builder.build(app)?;
-    Ok((menu, autostart_item))
+    Ok((menu, autostart_item, desktop_icons_item))
 }
 
 /// 启动整理阈值：上次异常退出可能留下大 WAL，超过 512 KB 就先整理一次
@@ -844,6 +900,7 @@ pub fn run() {
                     })
                     .unwrap_or(false);
                 let icon_flag_file_for_worker = icon_flag_file.clone();
+                let app_handle_for_icons = app.handle().clone();
                 // 同一个后台线程里「先自愈、再按需隐藏」，顺带预热原生右键菜单 STA 线程消除首次弹出延迟
                 std::thread::spawn(move || {
                     crate::win32::context_menu::warmup_context_menu_worker();
@@ -852,12 +909,21 @@ pub fn run() {
                         let _ =
                             shell_ops::set_desktop_icons_hidden(&icon_flag_file_for_worker, true);
                     }
+                    sync_desktop_icons_tray_state(
+                        &app_handle_for_icons,
+                        resolve_desktop_icons_visible(&icon_flag_file_for_worker),
+                    );
                 });
             } else {
                 // 读不到卡片也要执行崩溃自愈，否则上次留下的脏标记永远不会被清理
                 let icon_flag_file_for_worker = icon_flag_file.clone();
+                let app_handle_for_icons = app.handle().clone();
                 std::thread::spawn(move || {
                     let _ = shell_ops::restore_desktop_icons_if_dirty(&icon_flag_file_for_worker);
+                    sync_desktop_icons_tray_state(
+                        &app_handle_for_icons,
+                        resolve_desktop_icons_visible(&icon_flag_file_for_worker),
+                    );
                 });
             }
 
@@ -939,10 +1005,13 @@ pub fn run() {
                 let _ = shell_ops::set_autostart_enabled(true);
             }
             let autostart_active = settings.autostart || shell_ops::is_autostart_enabled();
-            let (tray_menu, autostart_menu_item) = setup_tray_icon(app.handle(), autostart_active)?;
+            let initial_icons_visible = resolve_desktop_icons_visible(&icon_flag_file);
+            let (tray_menu, autostart_menu_item, desktop_icons_menu_item) =
+                setup_tray_icon(app.handle(), autostart_active, initial_icons_visible)?;
 
             let mut handles = RuntimeHandles {
                 autostart_menu_item: Some(autostart_menu_item),
+                desktop_icons_menu_item: Some(desktop_icons_menu_item),
                 tray_menu: Some(tray_menu),
                 ..Default::default()
             };
@@ -961,6 +1030,14 @@ pub fn run() {
                     if let Ok(layer) = configure_desktop_window(desktop_hwnd_raw) {
                         overlay_kind = layer.overlay_kind_flag();
                         handles.overlay_kind = Arc::clone(&overlay_kind);
+                        let sync_app = app.handle().clone();
+                        layer.set_overlay_sync_callback(move |_actual| {
+                            // 从异步任务串行广播权威状态，避免在窗口过程回调中重入消息循环
+                            let handle = sync_app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                dual_mode::emit_current_overlay_kind(&handle);
+                            });
+                        });
                         apply_click_through(desktop_hwnd_raw, true);
                         handles.desktop_layer = Some(layer);
                         let wheel_app = app.handle().clone();
@@ -1054,6 +1131,9 @@ pub fn run() {
                             win32::desktop_overlay::DesktopOverlayKind::None,
                             false,
                         );
+                    } else if is_desktop {
+                        // 回到桌面态时若内存仍标记为覆盖态，核验真实 WS_EX_TOPMOST 并自愈失配
+                        let _ = dual_mode::reconcile_overlay_kind_with_win32(&fg_app);
                     }
                     let _ = fg_app.emit("dual-mode:foreground-changed", is_desktop);
                     return;
@@ -1301,6 +1381,7 @@ pub fn run() {
             commands::privacy_set_options,
             commands::privacy_set_timeout,
             commands::privacy_set_protection,
+            commands::get_desktop_icons_visible,
             commands::set_desktop_icons_hidden,
             commands::restore_desktop_icons_if_dirty,
             commands::update_desktop_hit_rects,

@@ -24,6 +24,36 @@ const OVERLAY_TRANSITION_GRACE_MS: u64 = 800;
 static AUTO_HIDE_SUSPEND_COUNT: AtomicUsize = AtomicUsize::new(0);
 static AUTO_HIDE_SUSPEND_DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_OVERLAY_TRANSITION_MS: AtomicU64 = AtomicU64::new(0);
+static OVERLAY_EMIT_LOCK: Mutex<()> = Mutex::new(());
+
+/// 串行读取当前权威 `overlay_kind` 并广播至前端，杜绝多线程并发释放锁后乱序覆盖状态
+pub fn emit_current_overlay_kind(app: &AppHandle) {
+    let _serial = OVERLAY_EMIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let kind = app
+        .try_state::<Mutex<RuntimeHandles>>()
+        .and_then(|s| {
+            s.lock()
+                .ok()
+                .map(|h| DesktopOverlayKind::from_u8(h.overlay_kind.load(Ordering::Acquire)))
+        })
+        .unwrap_or(DesktopOverlayKind::None);
+    let _ = app.emit_to(
+        "desktop",
+        "desktop:overlay-mode-changed",
+        kind.as_event_name(),
+    );
+    let _ = app.emit_to("desktop", "desktop:overlay-changed", kind.is_active());
+}
+
+/// 判断当内存状态已为目标覆盖态时是否仍需补发 `WM_APP_SET_OVERLAY`（用于失配自愈重试）
+fn should_reapply_active_overlay(
+    prev: DesktopOverlayKind,
+    target: DesktopOverlayKind,
+    in_flight: bool,
+    truly_topmost: bool,
+) -> bool {
+    prev == target && target.is_active() && !in_flight && !truly_topmost
+}
 
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
@@ -135,8 +165,7 @@ pub fn reconcile_overlay_kind_with_win32(app: &AppHandle) -> DesktopOverlayKind 
         }
     };
     if healed {
-        let _ = app.emit_to("desktop", "desktop:overlay-mode-changed", "none");
-        let _ = app.emit_to("desktop", "desktop:overlay-changed", false);
+        emit_current_overlay_kind(app);
     }
     current
 }
@@ -188,8 +217,16 @@ pub fn set_desktop_overlay_kind(
             return Err("桌面画布尚未初始化".to_string());
         };
         let prev = layer.overlay_kind();
-        if prev == kind {
-            // 幂等保护：状态未变化时不重复投递 WM_APP_SET_OVERLAY，避免无谓拆绑 Owner 与 Z 序闪烁
+        let last_ms = LAST_OVERLAY_TRANSITION_MS.load(Ordering::Acquire);
+        let in_flight = is_overlay_transition_in_flight(now_epoch_ms(), last_ms);
+        let truly_topmost = if prev == kind && kind.is_active() && !in_flight {
+            crate::win32::desktop_layer::is_window_topmost(handles.desktop_hwnd_raw)
+        } else {
+            true
+        };
+        let reapply = should_reapply_active_overlay(prev, kind, in_flight, truly_topmost);
+        if prev == kind && !reapply {
+            // 幂等保护：状态未变化且真实置顶一致时不重复投递 WM_APP_SET_OVERLAY
             return Ok(());
         }
         LAST_OVERLAY_TRANSITION_MS.store(now_epoch_ms(), Ordering::Release);
@@ -199,7 +236,7 @@ pub fn set_desktop_overlay_kind(
         let tracker = app
             .try_state::<AppState>()
             .map(|state| state.hit_tracker.clone());
-        (prev != kind, tracker)
+        (prev != kind || reapply, tracker)
     };
     if let Some(tracker) = hit_tracker {
         if !kind.is_active() {
@@ -208,12 +245,7 @@ pub fn set_desktop_overlay_kind(
         tracker.notify_sync();
     }
     if changed {
-        let _ = app.emit_to(
-            "desktop",
-            "desktop:overlay-mode-changed",
-            kind.as_event_name(),
-        );
-        let _ = app.emit_to("desktop", "desktop:overlay-changed", kind.is_active());
+        emit_current_overlay_kind(app);
     }
     Ok(())
 }
@@ -237,6 +269,8 @@ pub fn handle_card_peek_signal(app: &AppHandle, enter: bool) {
         if current_dual_mode_style(app) != DualModeStyle::Overlay {
             return;
         }
+        // 进入前先核验真实 WS_EX_TOPMOST，避免缓存卡在 CardPeek 时挡住补发置顶
+        let _ = reconcile_overlay_kind_with_win32(app);
         let _ = set_desktop_overlay_kind(app, DesktopOverlayKind::CardPeek, false);
     } else {
         let should_exit = app
@@ -307,6 +341,34 @@ mod tests {
         assert!(is_overlay_transition_in_flight(1500, 1000));
         assert!(!is_overlay_transition_in_flight(1800, 1000));
         assert!(!is_overlay_transition_in_flight(2500, 1000));
+    }
+
+    #[test]
+    fn reapplies_active_overlay_only_when_topmost_drifted_after_grace() {
+        assert!(should_reapply_active_overlay(
+            DesktopOverlayKind::CardPeek,
+            DesktopOverlayKind::CardPeek,
+            false,
+            false,
+        ));
+        assert!(!should_reapply_active_overlay(
+            DesktopOverlayKind::CardPeek,
+            DesktopOverlayKind::CardPeek,
+            true,
+            false,
+        ));
+        assert!(!should_reapply_active_overlay(
+            DesktopOverlayKind::CardPeek,
+            DesktopOverlayKind::CardPeek,
+            false,
+            true,
+        ));
+        assert!(!should_reapply_active_overlay(
+            DesktopOverlayKind::None,
+            DesktopOverlayKind::None,
+            false,
+            false,
+        ));
     }
 
     #[test]

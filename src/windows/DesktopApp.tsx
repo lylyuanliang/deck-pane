@@ -2,13 +2,17 @@
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { CardContent } from "../components/CardContent";
-import { MechanicalReelStage } from "../components/MechanicalReelStage";
 import { SandboxWorkspaceStage } from "../components/SandboxWorkspaceStage";
 import { useSandboxWorkspace, WorkspaceSwitch } from "../components/WorkspaceSwitch";
 import { isWorkspaceTransition } from "../shared/sandboxWorkspace";
+
+// 机械轮盘舞台按需加载：未启用机械主题时不解析其 JS/CSS 与图片资源。
+const MechanicalReelStage = lazy(() =>
+  import("../components/MechanicalReelStage").then((m) => ({ default: m.MechanicalReelStage })),
+);
 
 import { CardGalleryModal } from "../components/CardGalleryModal";
 import { DESKTOP_MODAL_ROOT_ID } from "../components/ModalPortal";
@@ -393,6 +397,7 @@ export function DesktopApp() {
 
 
   const shapedHitByCardRef = useRef<Map<string, RelativeHitShape[]>>(new Map());
+  const interactiveHitByCardRef = useRef<Map<string, RelativeHitShape[]>>(new Map());
 
   const reportHitRects = useCallback(() => {
     const root = canvasRef.current;
@@ -406,17 +411,18 @@ export function DesktopApp() {
     const originY =
       windowOriginRef.current?.y ?? Math.round((window.screenY || 0) * dpr);
 
-    const { rects, shapes, hasNonRectShape } = collectDesktopHitRegions(root, {
+    const { rects, shapes, interactiveShapes, hasNonRectShape } = collectDesktopHitRegions(root, {
       dpr,
       originX,
       originY,
       viewportWidth: window.innerWidth,
       viewportHeight: window.innerHeight,
       customShapesByCard: shapedHitByCardRef.current,
+      interactiveShapesByCard: interactiveHitByCardRef.current,
     });
 
-    if (hasNonRectShape) {
-      void updateDesktopHitShapes(shapes);
+    if (hasNonRectShape || interactiveShapes !== undefined) {
+      void updateDesktopHitShapes(shapes, interactiveShapes);
     } else {
       void updateDesktopHitRects(rects);
     }
@@ -1950,12 +1956,30 @@ export function DesktopApp() {
 
 
 
+  const handleWorkspaceSetDesktopIconsHidden = useCallback(
+    (hidden: boolean) => {
+      const existing = cards.find((c) => c.pluginTypeId === "desktop-organizer");
+      if (!existing) return;
+      handleUpdateCard({
+        ...existing,
+        pluginConfig: { ...existing.pluginConfig, hideSystemIcons: hidden },
+      });
+    },
+    [cards, handleUpdateCard],
+  );
+
   const handleShapedHitChange = useCallback(
-    (cardId: string, shapes: RelativeHitShape[]) => {
+    (cardId: string, shapes: RelativeHitShape[], interactiveShapes?: RelativeHitShape[]) => {
       if (shapes.length === 0) {
         shapedHitByCardRef.current.delete(cardId);
+        interactiveHitByCardRef.current.delete(cardId);
       } else {
         shapedHitByCardRef.current.set(cardId, shapes);
+        if (interactiveShapes !== undefined) {
+          interactiveHitByCardRef.current.set(cardId, interactiveShapes);
+        } else {
+          interactiveHitByCardRef.current.delete(cardId);
+        }
       }
       reportHitRects();
     },
@@ -2488,35 +2512,38 @@ export function DesktopApp() {
           onRevealCard={handleWorkspaceRevealCard}
           onAddContainerItem={handleWorkspaceAddContainerItem}
           onRemoveContainerItem={handleWorkspaceRemoveContainerItem}
+          onSetDesktopIconsHidden={handleWorkspaceSetDesktopIconsHidden}
         />
       )}
       <WorkspaceSwitch workspace={workspace} hasCards={cards.length > 0} />
       <TodoSourcesProvider cards={cards}>
         {workspaceVisible ? null : mechanicalLayout ? (
-          <MechanicalReelStage
-            cards={cards}
-            viewportWidth={viewportWidth}
-            viewportHeight={viewportHeight}
-            plugins={plugins}
-            enabledPluginIds={settings.enabledPlugins}
-            dockEdge={settings.dockEdge}
-            themeTokens={runtimeThemeTokens}
-            layoutLocked={settings.layoutLocked}
-            singleClickOpen={Boolean(settings.singleClickOpen)}
-            onOpenSettings={() => void openSettingsWindow()}
-            onCycleTheme={handleCycleTheme}
-            onOpenGallery={() => setGalleryOpen(true)}
-            newCardDialogOpen={galleryOpen}
-            onUpdateCard={(updated) => {
-              const source = cards.find((item) => item.id === updated.id);
-              handleUpdateCard({
-                ...updated,
-                desktopLayout: source?.desktopLayout ?? updated.desktopLayout,
-              });
-            }}
-            onUpdateLayout={handlePagedUpdateLayout}
-            onDeleteCard={handleDeleteCard}
-          />
+          <Suspense fallback={null}>
+            <MechanicalReelStage
+              cards={cards}
+              viewportWidth={viewportWidth}
+              viewportHeight={viewportHeight}
+              plugins={plugins}
+              enabledPluginIds={settings.enabledPlugins}
+              dockEdge={settings.dockEdge}
+              themeTokens={runtimeThemeTokens}
+              layoutLocked={settings.layoutLocked}
+              singleClickOpen={Boolean(settings.singleClickOpen)}
+              onOpenSettings={() => void openSettingsWindow()}
+              onCycleTheme={handleCycleTheme}
+              onOpenGallery={() => setGalleryOpen(true)}
+              newCardDialogOpen={galleryOpen}
+              onUpdateCard={(updated) => {
+                const source = cards.find((item) => item.id === updated.id);
+                handleUpdateCard({
+                  ...updated,
+                  desktopLayout: source?.desktopLayout ?? updated.desktopLayout,
+                });
+              }}
+              onUpdateLayout={handlePagedUpdateLayout}
+              onDeleteCard={handleDeleteCard}
+            />
+          </Suspense>
         ) : (
         <CardLayerProvider value={cardLayerValue}>
           {/* 右栏分页裁剪视口：像素级 GPU translate3d 连续滑轨 + 首屏懒挂载访问即保活，快滚零重挂载、零回流卡顿 */}

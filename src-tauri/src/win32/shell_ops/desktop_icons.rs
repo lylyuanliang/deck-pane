@@ -142,6 +142,23 @@ pub(super) fn apply_desktop_icons_hidden(_hidden: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// 读取 Windows 系统桌面图标容器（SysListView32）当前是否可见
+#[cfg(windows)]
+pub fn is_desktop_icons_visible() -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    let (_def_view, listview) = find_desktop_icon_windows()?;
+    // SAFETY: `listview` 由当前调用的 `find_desktop_icon_windows` 实时探测得到，
+    // 仅调用只读 Win32 API `IsWindowVisible` 查询窗口可见性，不解引用任何 Rust 指针。
+    Some(unsafe { IsWindowVisible(listview).as_bool() })
+}
+
+/// 非 Windows 平台桌面图标可见性查询占位实现
+#[cfg(not(windows))]
+pub fn is_desktop_icons_visible() -> Option<bool> {
+    None
+}
+
 /// 切换系统桌面图标隐藏/显示状态，并维护崩溃恢复脏标记
 pub fn set_desktop_icons_hidden(flag_file: &Path, hidden: bool) -> Result<(), String> {
     if hidden {

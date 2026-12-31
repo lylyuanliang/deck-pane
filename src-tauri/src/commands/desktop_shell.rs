@@ -99,12 +99,27 @@ pub async fn fetch_url_metadata(url: String) -> Result<UrlMetadata, String> {
     shell_ops::fetch_url_metadata(&url).await
 }
 
+/// 查询系统桌面图标当前是否可见（真实 Win32 SysListView32 状态，不可达时回退脏标记）
+#[tauri::command]
+pub async fn get_desktop_icons_visible(app: AppHandle) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        crate::resolve_desktop_icons_visible(&state.icon_flag_file)
+    })
+    .await
+    .map_err(|e| format!("查询桌面图标状态线程异常: {e}"))
+}
+
 /// 切换系统桌面图标隐藏/显示状态（跨进程通信 Explorer 可能耗时，异步脱离 UI 主线程）
 #[tauri::command]
 pub async fn set_desktop_icons_hidden(app: AppHandle, hidden: bool) -> Result<(), String> {
+    let app_for_sync = app.clone();
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        shell_ops::set_desktop_icons_hidden(&state.icon_flag_file, hidden)
+        shell_ops::set_desktop_icons_hidden(&state.icon_flag_file, hidden)?;
+        let visible = crate::resolve_desktop_icons_visible(&state.icon_flag_file);
+        crate::sync_desktop_icons_tray_state(&app_for_sync, visible);
+        Ok(())
     })
     .await
     .map_err(|e| format!("切换桌面图标状态线程异常: {e}"))?
@@ -113,9 +128,13 @@ pub async fn set_desktop_icons_hidden(app: AppHandle, hidden: bool) -> Result<()
 /// 检查并还原上次异常退出遗留的系统桌面图标隐藏状态
 #[tauri::command]
 pub async fn restore_desktop_icons_if_dirty(app: AppHandle) -> Result<bool, String> {
+    let app_for_sync = app.clone();
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        shell_ops::restore_desktop_icons_if_dirty(&state.icon_flag_file)
+        let restored = shell_ops::restore_desktop_icons_if_dirty(&state.icon_flag_file)?;
+        let visible = crate::resolve_desktop_icons_visible(&state.icon_flag_file);
+        crate::sync_desktop_icons_tray_state(&app_for_sync, visible);
+        Ok(restored)
     })
     .await
     .map_err(|e| format!("恢复桌面图标状态线程异常: {e}"))?
@@ -127,10 +146,16 @@ pub fn update_desktop_hit_rects(rects: Vec<HitRect>, state: State<'_, AppState>)
     state.hit_tracker.set_rects(rects);
 }
 
-/// 更新桌面态画布的结构化几何命中区集合（支持圆角、椭圆与多边形异形穿透）
+/// 更新桌面态画布的结构化几何命中区集合（可选附带仅用于触发/退出置顶预览的交互区域集合）
 #[tauri::command]
-pub fn update_desktop_hit_shapes(shapes: Vec<HitShape>, state: State<'_, AppState>) {
-    state.hit_tracker.set_shapes(shapes);
+pub fn update_desktop_hit_shapes(
+    shapes: Vec<HitShape>,
+    interactive_shapes: Option<Vec<HitShape>>,
+    state: State<'_, AppState>,
+) {
+    state
+        .hit_tracker
+        .set_shapes_with_interactive(shapes, interactive_shapes);
 }
 
 /// 切换桌面弹出层外部点击监听开关（仅允许 `desktop` 窗口控制，防止 `drawer` 等窗口互相覆写）

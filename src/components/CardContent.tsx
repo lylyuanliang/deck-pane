@@ -1,5 +1,5 @@
 // 内置卡片（容器/文件夹镜像/随笔/保险箱/邮箱）与插件卡片统一分发渲染组件（供桌面态与抽屉态复用）
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import type { LoadedPlugin } from "../shared/ipc";
 import { resolveCardPresentation } from "../shared/themeEngine";
 import { useThemeAppearance } from "../shared/useThemeFontScale";
@@ -16,11 +16,57 @@ import { BuiltinPluginCard, isBuiltinOfficialCard } from "./BuiltinPluginCards";
 import { CardShell } from "./CardShell";
 import { ContainerCard } from "./ContainerCard";
 import { FolderMirrorCard } from "./FolderMirrorCard";
-import { MailCard } from "./MailCard";
-import { NotesCard } from "./NotesCard";
 import { PluginCardHost } from "./PluginCardHost";
 import { PrivacyLockOverlay } from "./PrivacyLockOverlay";
-import { VaultCard } from "./VaultCard";
+
+// 按需懒加载重型内置卡片（邮箱/随笔/保险箱），避免未挂载这些卡片时提前解析其代码与依赖。
+const MailCard = lazy(() =>
+  import("./MailCard").then((m) => ({ default: m.MailCard })),
+);
+const NotesCard = lazy(() =>
+  import("./NotesCard").then((m) => ({ default: m.NotesCard })),
+);
+const VaultCard = lazy(() =>
+  import("./VaultCard").then((m) => ({ default: m.VaultCard })),
+);
+
+function LazyCardFallback({
+  card,
+  layoutLocked,
+  variant = "desktop",
+  drawerAxis = "vertical",
+  onMoveInDrawer,
+  onUpdateCard,
+  onUpdateLayout,
+  onDeleteCard,
+}: Pick<
+  CardContentProps,
+  | "card"
+  | "layoutLocked"
+  | "variant"
+  | "drawerAxis"
+  | "onMoveInDrawer"
+  | "onUpdateCard"
+  | "onUpdateLayout"
+  | "onDeleteCard"
+>) {
+  return (
+    <CardShell
+      card={card}
+      layoutLocked={layoutLocked}
+      variant={variant}
+      drawerAxis={drawerAxis}
+      onMoveInDrawer={onMoveInDrawer}
+      onUpdateCard={onUpdateCard}
+      onUpdateLayout={onUpdateLayout}
+      onDeleteCard={onDeleteCard}
+    >
+      <div className="h-full min-h-[120px] flex items-center justify-center rounded-xl td-surface-hover text-xs text-[var(--td-text-muted)]">
+        正在加载…
+      </div>
+    </CardShell>
+  );
+}
 
 interface CardContentProps {
   card: CardInstance;
@@ -197,49 +243,94 @@ function CardContentBody({
 
   if (card.kind === "notes") {
     return (
-      <NotesCard
-        card={card}
-        layoutLocked={layoutLocked}
-        variant={variant}
-        drawerAxis={drawerAxis}
-        onMoveInDrawer={onMoveInDrawer}
-        onModalOpenChange={onModalOpenChange}
-        onUpdateCard={onUpdateCard}
-        onUpdateLayout={onUpdateLayout}
-        onDeleteCard={onDeleteCard}
-      />
+      <Suspense
+        fallback={
+          <LazyCardFallback
+            card={card}
+            layoutLocked={layoutLocked}
+            variant={variant}
+            drawerAxis={drawerAxis}
+            onMoveInDrawer={onMoveInDrawer}
+            onUpdateCard={onUpdateCard}
+            onUpdateLayout={onUpdateLayout}
+            onDeleteCard={onDeleteCard}
+          />
+        }
+      >
+        <NotesCard
+          card={card}
+          layoutLocked={layoutLocked}
+          variant={variant}
+          drawerAxis={drawerAxis}
+          onMoveInDrawer={onMoveInDrawer}
+          onModalOpenChange={onModalOpenChange}
+          onUpdateCard={onUpdateCard}
+          onUpdateLayout={onUpdateLayout}
+          onDeleteCard={onDeleteCard}
+        />
+      </Suspense>
     );
   }
 
   if (card.kind === "vault") {
     return (
-      <VaultCard
-        card={card}
-        layoutLocked={layoutLocked}
-        variant={variant}
-        drawerAxis={drawerAxis}
-        onMoveInDrawer={onMoveInDrawer}
-        onModalOpenChange={onModalOpenChange}
-        onUpdateCard={onUpdateCard}
-        onUpdateLayout={onUpdateLayout}
-        onDeleteCard={onDeleteCard}
-      />
+      <Suspense
+        fallback={
+          <LazyCardFallback
+            card={card}
+            layoutLocked={layoutLocked}
+            variant={variant}
+            drawerAxis={drawerAxis}
+            onMoveInDrawer={onMoveInDrawer}
+            onUpdateCard={onUpdateCard}
+            onUpdateLayout={onUpdateLayout}
+            onDeleteCard={onDeleteCard}
+          />
+        }
+      >
+        <VaultCard
+          card={card}
+          layoutLocked={layoutLocked}
+          variant={variant}
+          drawerAxis={drawerAxis}
+          onMoveInDrawer={onMoveInDrawer}
+          onModalOpenChange={onModalOpenChange}
+          onUpdateCard={onUpdateCard}
+          onUpdateLayout={onUpdateLayout}
+          onDeleteCard={onDeleteCard}
+        />
+      </Suspense>
     );
   }
 
   if (card.kind === "mail") {
     return (
-      <MailCard
-        card={card}
-        layoutLocked={layoutLocked}
-        variant={variant}
-        drawerAxis={drawerAxis}
-        onMoveInDrawer={onMoveInDrawer}
-        onModalOpenChange={onModalOpenChange}
-        onUpdateCard={onUpdateCard}
-        onUpdateLayout={onUpdateLayout}
-        onDeleteCard={onDeleteCard}
-      />
+      <Suspense
+        fallback={
+          <LazyCardFallback
+            card={card}
+            layoutLocked={layoutLocked}
+            variant={variant}
+            drawerAxis={drawerAxis}
+            onMoveInDrawer={onMoveInDrawer}
+            onUpdateCard={onUpdateCard}
+            onUpdateLayout={onUpdateLayout}
+            onDeleteCard={onDeleteCard}
+          />
+        }
+      >
+        <MailCard
+          card={card}
+          layoutLocked={layoutLocked}
+          variant={variant}
+          drawerAxis={drawerAxis}
+          onMoveInDrawer={onMoveInDrawer}
+          onModalOpenChange={onModalOpenChange}
+          onUpdateCard={onUpdateCard}
+          onUpdateLayout={onUpdateLayout}
+          onDeleteCard={onDeleteCard}
+        />
+      </Suspense>
     );
   }
 
@@ -297,17 +388,32 @@ function CardContentBody({
   // 原生渲染的扩展卡（rendering = native）：邮箱聚合保留自身 CardShell 与弹窗
   if (plugin && card.pluginTypeId === "mail") {
     return (
-      <MailCard
-        card={card}
-        layoutLocked={layoutLocked}
-        variant={variant}
-        drawerAxis={drawerAxis}
-        onMoveInDrawer={onMoveInDrawer}
-        onModalOpenChange={onModalOpenChange}
-        onUpdateCard={onUpdateCard}
-        onUpdateLayout={onUpdateLayout}
-        onDeleteCard={onDeleteCard}
-      />
+      <Suspense
+        fallback={
+          <LazyCardFallback
+            card={card}
+            layoutLocked={layoutLocked}
+            variant={variant}
+            drawerAxis={drawerAxis}
+            onMoveInDrawer={onMoveInDrawer}
+            onUpdateCard={onUpdateCard}
+            onUpdateLayout={onUpdateLayout}
+            onDeleteCard={onDeleteCard}
+          />
+        }
+      >
+        <MailCard
+          card={card}
+          layoutLocked={layoutLocked}
+          variant={variant}
+          drawerAxis={drawerAxis}
+          onMoveInDrawer={onMoveInDrawer}
+          onModalOpenChange={onModalOpenChange}
+          onUpdateCard={onUpdateCard}
+          onUpdateLayout={onUpdateLayout}
+          onDeleteCard={onDeleteCard}
+        />
+      </Suspense>
     );
   }
 
